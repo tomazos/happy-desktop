@@ -123,6 +123,7 @@ import {
     type HappyAgentViewPlacement,
 } from "./happyAgentPanelStore.js";
 import {
+    happyAgentSelectionModelUpdate,
     happyAgentSessionDraftStoreOwnedCreate,
     type HappyAgentSessionDraftSnapshot,
     type HappyAgentSessionDraftStore,
@@ -180,6 +181,8 @@ import type {
     HappyAgentLayoutOwner,
     HappyAgentMenusSnapshot,
     HappyAgentModelSelection,
+    HappyAgentConferenceProgress,
+    HappyAgentConferenceSpeaker,
     HappyAgentPermissionMode,
     HappyAgentProjectCompute,
     HappyAgentProjectSettingsState,
@@ -328,6 +331,8 @@ function taskFileTabIdOf(workspaceId: HappyAgentGroupId, path: string): string {
  * model/effort/permission pickers. Loading uses the shared `Loadable` vocabulary.
  */
 export interface HappyAgentConversationSnapshot {
+    readonly conference?: readonly HappyAgentConferenceSpeaker[];
+    readonly conferenceProgress?: HappyAgentConferenceProgress;
     readonly conversationId: HappyAgentSessionId;
     readonly ready: boolean;
     readonly session: Loadable<HappyAgentSession>;
@@ -853,6 +858,7 @@ export interface HappyAgentWorkspaceSnapshot {
      * worktree can be opened and typed into before anything exists in it.
      */
     readonly groupComposer?: ComposerSource;
+    readonly groupConference?: readonly HappyAgentConferenceSpeaker[];
     /**
      * How that first conversation will be configured — model, effort, access
      * mode, tier — and the picker options behind those choices. Present only
@@ -1014,6 +1020,7 @@ export const HAPPY_AGENT_PANEL_FILE_VIEW_ID = "file";
  * exists.
  */
 export interface HappyAgentBotCreateSnapshot {
+    readonly conference?: readonly HappyAgentConferenceSpeaker[];
     /** The chosen display name. Blank, the host names the bot from its first message. */
     readonly name: string;
     /**
@@ -1045,6 +1052,7 @@ export interface HappyAgentBotCreateSnapshot {
  * written in the composer its conversation will have.
  */
 export interface HappyAgentTaskCreateSnapshot {
+    readonly conference?: readonly HappyAgentConferenceSpeaker[];
     /**
      * What the task is for: an ordinary task, or a bug report. A bug report is
      * the same task with a draft of its own, so making one never touches the
@@ -2203,6 +2211,8 @@ export interface HappyAgentWorkspaceStore {
      *
      * They are local and synchronous, so choosing is instant and cannot fail.
      */
+    sessionConferenceUpdate(speakers: readonly HappyAgentConferenceSpeaker[]): void;
+    createConferenceUpdate(speakers: readonly HappyAgentConferenceSpeaker[]): void;
     sessionModelUpdate(input: HappyAgentModelSelection): void;
     sessionEffortUpdate(effort?: HappyAgentThinkingLevel): void;
     sessionPermissionModeUpdate(permissionMode: HappyAgentPermissionMode): void;
@@ -2997,6 +3007,7 @@ export function happyAgentWorkspaceStoreCreate(
     let fileRevealRequests = 0;
     /** The parts of a new bot the store holds itself; the composer is a store of its own. */
     interface BotCreateDraft {
+        readonly conference?: readonly HappyAgentConferenceSpeaker[];
         readonly name: string;
         readonly submitting: boolean;
         readonly error?: string;
@@ -3082,6 +3093,7 @@ export function happyAgentWorkspaceStoreCreate(
      */
     let workspaceFilesCompute: "none" | "offline" | "attached" | undefined;
     let groupComposer: ComposerStore | undefined;
+    let groupConference: readonly HappyAgentConferenceSpeaker[] | undefined;
     /** How the addressed group's first session will be configured. */
     let groupDraft: HappyAgentSessionDraftStore | undefined;
     let groupDraftWriter: HappyAgentSessionDraftWriter | undefined;
@@ -3440,13 +3452,54 @@ export function happyAgentWorkspaceStoreCreate(
             : projected;
     };
 
+    // Use the same access mode and compatible speed tier as the normal picker.
+    const conferenceSelection = (
+        selection: HappyAgentSelection,
+        speakers?: readonly HappyAgentConferenceSpeaker[],
+    ): HappyAgentSelection => {
+        if (!speakers?.[0]) return selection;
+        const models = client.models.get();
+        if (models.type !== "ready") throw new UserError("Wait for the model list to load.");
+        return happyAgentSelectionModelUpdate(models.catalog, selection, speakers[0]);
+    };
+
+    // A changed catalog must never silently route a saved speaker to a different
+    // account or reasoning effort. Reject the draft before creating any work.
+    const conferenceCheck = (
+        speakers: readonly HappyAgentConferenceSpeaker[] | undefined,
+    ): void => {
+        if (!speakers?.length) return;
+        const catalog = client.models.get();
+        if (catalog.type !== "ready") throw new UserError("Wait for the model list to load.");
+        for (const [index, speaker] of speakers.entries()) {
+            const model = catalog.menus.modelOptions.find(
+                (option) =>
+                    option.providerId === speaker.providerId &&
+                    option.modelId === speaker.modelId &&
+                    !option.disabled,
+            );
+            if (
+                !model ||
+                !(model.efforts.length
+                    ? model.efforts.some(({ level }) => level === speaker.effort)
+                    : model.defaultEffort === speaker.effort)
+            )
+                throw new UserError(
+                    `Speaker ${index + 1} is unavailable. Edit the conference before sending.`,
+                );
+        }
+    };
+
     const conversationProject = (
         chat: HappyAgentChatSnapshot,
         draft: ComposerSource,
         /** Stands in only until this session states its own; see `recompute`. */
         pendingMenus: HappyAgentMenusSnapshot | undefined,
     ): HappyAgentConversationSnapshot => {
+        const conference = client.memory.conferenceRead(chat.sessionId);
         return {
+            ...(conference ? { conference } : {}),
+            ...(chat.conference ? { conferenceProgress: chat.conference } : {}),
             conversationId: chat.sessionId,
             ready: chat.ready,
             session: chat.session,
@@ -3456,7 +3509,7 @@ export function happyAgentWorkspaceStoreCreate(
             fileEdits: chat.fileEdits,
             errorAssistance: errorAssistanceProject(chat),
             composer: draft,
-            running: chat.runStatus === "running",
+            running: chat.runStatus === "running" || chat.conference !== undefined,
             ...(chat.steeringSendId === undefined ? {} : { steeringSendId: chat.steeringSendId }),
             subagentsRunning: chat.subagentsRunning,
             workingPhase: chat.workingPhase,
@@ -3703,6 +3756,7 @@ export function happyAgentWorkspaceStoreCreate(
                 snapshot.layoutOwner === layoutOwner &&
                 snapshot.conversation === conversation &&
                 snapshot.groupComposer === groupComposerDraft &&
+                snapshot.groupConference === groupConference &&
                 snapshot.groupSessionDraft === groupSessionDraft &&
                 snapshot.fileTabs === fileTabs &&
                 snapshot.recentTabs === recentTabs &&
@@ -3777,6 +3831,7 @@ export function happyAgentWorkspaceStoreCreate(
                           ...(displayedMainViewId ? { displayedMainViewId } : {}),
                           ...(panelFile ? { panelFile } : {}),
                           ...(groupComposerDraft ? { groupComposer: groupComposerDraft } : {}),
+                          ...(groupConference ? { groupConference } : {}),
                           ...(groupSessionDraft ? { groupSessionDraft } : {}),
                           ...(rename ? { rename } : {}),
                           ...(botSettings ? { botSettings } : {}),
@@ -6235,6 +6290,7 @@ export function happyAgentWorkspaceStoreCreate(
                             });
                             return;
                         }
+                        const conference = client.memory.conferenceRead(conversationId);
                         const submission = composerSubmissions.get(conversationId) ?? {
                             composer: created,
                             pending: 0,
@@ -6256,6 +6312,7 @@ export function happyAgentWorkspaceStoreCreate(
                                         conversationId,
                                     );
                                     if (refusal) throw new Error(refusal);
+                                    conferenceCheck(conference);
                                     const images = await happyAgentImageInputsOf(event.attachments);
                                     const { text, files } = await attachmentsPlace(
                                         group,
@@ -6309,6 +6366,7 @@ export function happyAgentWorkspaceStoreCreate(
                                             ).catch(() => undefined);
                                         },
                                         files,
+                                        conference,
                                     );
                                     // Keep the persisted draft until every attachment
                                     // has arrived and this conversation accepts the send.
@@ -6772,8 +6830,15 @@ export function happyAgentWorkspaceStoreCreate(
         }
         const start = groupStartFind(groupId);
         if (!start) return Promise.reject(new Error("That group is no longer listed."));
-        const create = selection
-            ? { ...start.create, ...selectionCreateFields(selection) }
+        const conference = groupConference;
+        try {
+            conferenceCheck(conference);
+        } catch (error) {
+            return Promise.reject(error);
+        }
+        const initial = selection && conferenceSelection(selection, conference);
+        const create = initial
+            ? { ...start.create, ...selectionCreateFields(initial) }
             : start.create;
         // A workspace's own first conversation is started synchronously with
         // the workspace itself, so by the time anything can be typed at this
@@ -6790,13 +6855,21 @@ export function happyAgentWorkspaceStoreCreate(
             return started.then(async (location) => {
                 if (!location) throw new Error("The conversation could not be started.");
                 // The next new session starts the way this one did.
-                if (selection) client.models.selectionStarted(selection);
+                if (initial) client.models.selectionStarted(initial);
                 const model = activityModel(create);
                 activityRecord({ kind: "conversationCreated", source: "workspace", model });
+                if (conference) client.memory.conferenceWrite(location.sessionId, conference);
                 output({ type: "conversationOpenRequested", location });
                 const acquired = await client.chat(location.sessionId);
                 try {
-                    if (skill === undefined) await acquired.store.messageSend(placed, images);
+                    if (skill === undefined)
+                        await acquired.store.messageSend(
+                            placed,
+                            images,
+                            undefined,
+                            undefined,
+                            conference,
+                        );
                     else await skillFirstRun(acquired.store, location.sessionId, skill, placed);
                 } finally {
                     acquired[Symbol.dispose]();
@@ -6859,6 +6932,7 @@ export function happyAgentWorkspaceStoreCreate(
             botCreate = undefined;
             taskCreate = {
                 purpose: createKind,
+                ...(botCreateDraft.conference ? { conference: botCreateDraft.conference } : {}),
                 name: botCreateDraft.name,
                 submitting: botCreateDraft.submitting,
                 ...(botCreateDraft.error === undefined ? {} : { error: botCreateDraft.error }),
@@ -7080,6 +7154,7 @@ export function happyAgentWorkspaceStoreCreate(
         const composerState = botCreateComposer?.getState();
         return (
             botCreateDraft !== undefined &&
+            !botCreateDraft.conference?.length &&
             botCreateDraft.name.trim().length === 0 &&
             deepEqual(botCreateDraft.initialSelection, botCreateSessionDraft?.get().selection) &&
             (composerState === undefined ||
@@ -7118,7 +7193,8 @@ export function happyAgentWorkspaceStoreCreate(
             throw new Error("No task is being made.");
         const purpose = createKind;
         const name = pending.name.trim();
-        const selection = botCreateSessionDraft?.get().selection;
+        const draftSelection = botCreateSessionDraft?.get().selection;
+        const selection = draftSelection && conferenceSelection(draftSelection, pending.conference);
         // Blank is left out, not sent: an absent name is what asks the host to
         // name it from its first message.
         const creating = list.taskCreate({
@@ -7126,6 +7202,8 @@ export function happyAgentWorkspaceStoreCreate(
             ...(selection === undefined ? {} : { selection }),
         });
         const { location } = creating;
+        if (pending.conference)
+            client.memory.conferenceWrite(location.sessionId, pending.conference);
         // The next new session starts the way this one did.
         if (selection) client.models.selectionStarted(selection);
         const held = createDraftHold(
@@ -7152,6 +7230,7 @@ export function happyAgentWorkspaceStoreCreate(
                     source: "sidebar",
                     result: happyAgentActionFailed(error),
                 });
+                if (pending.conference) client.memory.conferenceWrite(location.sessionId, []);
                 if (createDraftsSent.delete(held) && !disposed) {
                     createDraftReturn(purpose, held);
                 }
@@ -7173,7 +7252,7 @@ export function happyAgentWorkspaceStoreCreate(
             );
             await withAddressedChat(location.sessionId, (store) =>
                 message.skill === undefined
-                    ? store.messageSend(text, images, undefined, files)
+                    ? store.messageSend(text, images, undefined, files, pending.conference)
                     : skillFirstRun(store, location.sessionId, message.skill, text),
             );
             activityRecord({
@@ -7219,13 +7298,15 @@ export function happyAgentWorkspaceStoreCreate(
         // Judged before anything is made, as a group's first message is: a
         // file too large to carry, found out once the bot exists, would leave
         // a bot behind that nobody asked for.
+        conferenceCheck(pending.conference);
         if (message !== undefined) attachmentsValidate(message.attachments);
         if (kind === "task") {
             if (message === undefined) throw new Error("Write a first message to create a task.");
             return taskCreateRun(pending, message);
         }
         const name = pending.name.trim();
-        const selection = botCreateSessionDraft?.get().selection;
+        const draftSelection = botCreateSessionDraft?.get().selection;
+        const selection = draftSelection && conferenceSelection(draftSelection, pending.conference);
         botCreateDraft = { ...pending, submitting: true, error: undefined };
         recompute();
         let created: { readonly location: HappyAgentSessionLocation };
@@ -7252,6 +7333,8 @@ export function happyAgentWorkspaceStoreCreate(
         // The next new session starts the way this one did.
         if (selection) client.models.selectionStarted(selection);
         const { location } = created;
+        if (pending.conference)
+            client.memory.conferenceWrite(location.sessionId, pending.conference);
         // The surface stays up, composer and all, until the window turns to
         // the conversation. Everything between here and there is a wait on the
         // host, and a content region that went blank for it would be the one
@@ -7298,7 +7381,7 @@ export function happyAgentWorkspaceStoreCreate(
                 message.attachments,
             );
             await withAddressedChat(location.sessionId, (store) =>
-                store.messageSend(text, images, undefined, files),
+                store.messageSend(text, images, undefined, files, pending.conference),
             );
             activityRecord({
                 kind: "messageSent",
@@ -7444,6 +7527,7 @@ export function happyAgentWorkspaceStoreCreate(
 
     const releaseGroup = (): void => {
         groupComposer = undefined;
+        groupConference = undefined;
         unsubscribeGroupSkills?.();
         unsubscribeGroupSkills = undefined;
         unsubscribeGroupDraft?.();
@@ -10138,6 +10222,18 @@ export function happyAgentWorkspaceStoreCreate(
             if (target) attachmentRemoveFrom(target, attachmentId);
         },
 
+        sessionConferenceUpdate(speakers) {
+            if (groupComposer) groupConference = speakers.length >= 2 ? speakers : undefined;
+            else if (openId && !chatStore?.get().conference)
+                client.memory.conferenceWrite(openId, speakers);
+            recompute();
+        },
+        createConferenceUpdate(speakers) {
+            if (!botCreateDraft || botCreateDraft.submitting) return;
+            const { conference: _previous, ...draft } = botCreateDraft;
+            botCreateDraft = speakers.length >= 2 ? { ...draft, conference: speakers } : draft;
+            recompute();
+        },
         sessionModelUpdate(input) {
             if (groupDraft) groupDraft.modelUpdate(input);
             else chatStore?.modelUpdate(input);

@@ -1220,6 +1220,19 @@ export interface HappyAgentSessionCreateInput {
     readonly permissionMode?: HappyAgentPermissionMode;
 }
 
+export interface HappyAgentConferenceSpeaker {
+    readonly providerId: string;
+    readonly modelId: string;
+    readonly effort: HappyAgentThinkingLevel;
+}
+
+/** Live, zero-based position in the conference started by this desktop. */
+export interface HappyAgentConferenceProgress {
+    readonly index: number;
+    readonly count: number;
+    readonly modelName: string;
+}
+
 export interface HappyAgentModelSelection {
     readonly providerId?: string;
     readonly modelId: string;

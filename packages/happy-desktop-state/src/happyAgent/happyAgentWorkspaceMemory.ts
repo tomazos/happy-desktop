@@ -2,10 +2,12 @@ import type { HappyAgentArtifactId } from "../artifacts/artifactTypes.js";
 import type { HappyAgentFileTabKind } from "./happyAgentWorkspaceStore.js";
 import type {
     HappyAgentBrowserNetworkId,
+    HappyAgentConferenceSpeaker,
     HappyAgentGroupId,
     HappyAgentSessionId,
 } from "./happyAgentTypes.js";
 import type { HappyAgentBrowserRecent, HappyAgentViewPlacement } from "./happyAgentPanelStore.js";
+import { happyAgentThinkingLevelValid } from "./happyAgentSupport.js";
 import { happyAgentTaskLayoutParse, type HappyAgentTaskLayout } from "./happyAgentTaskLayout.js";
 
 /** One file tab remembered for a group, enough to reopen it as it was left. */
@@ -170,6 +172,11 @@ export interface HappyAgentWorkspaceMemoryDocument {
      * reader's on this machine alone; nothing of it reaches the server.
      */
     readonly taskLayouts?: readonly HappyAgentTaskLayoutMemory[];
+    /** Only explicit choices survive a restart. Never resume a round from disk. */
+    readonly conferences?: readonly {
+        readonly sessionId: string;
+        readonly speakers: readonly HappyAgentConferenceSpeaker[];
+    }[];
 }
 
 /**
@@ -230,6 +237,13 @@ export interface HappyAgentWorkspaceMemoryStore {
     taskLayoutRead(agentId: HappyAgentSessionId): HappyAgentTaskLayout | undefined;
     /** Records a window's layout; `null`, the plain chat, forgets it. */
     taskLayoutWrite(agentId: HappyAgentSessionId, layout: HappyAgentTaskLayout | null): void;
+    conferenceRead(
+        sessionId: HappyAgentSessionId,
+    ): readonly HappyAgentConferenceSpeaker[] | undefined;
+    conferenceWrite(
+        sessionId: HappyAgentSessionId,
+        speakers: readonly HappyAgentConferenceSpeaker[],
+    ): void;
 }
 
 const FILE_KINDS: readonly HappyAgentFileTabKind[] = ["file", "diff", "document", "media"];
@@ -241,6 +255,19 @@ const SURFACE_CHATS_SHOWN_LIMIT = 500;
 const SURFACES_EXPANDED_LIMIT = 500;
 /** Windows whose layout is remembered; the one left longest ago is forgotten first. */
 const TASK_LAYOUTS_LIMIT = 500;
+const CONFERENCES_LIMIT = 500;
+
+function speakerValid(value: unknown): value is HappyAgentConferenceSpeaker {
+    if (typeof value !== "object" || value === null) return false;
+    const speaker = value as Partial<HappyAgentConferenceSpeaker>;
+    return (
+        typeof speaker.providerId === "string" &&
+        speaker.providerId.length > 0 &&
+        typeof speaker.modelId === "string" &&
+        speaker.modelId.length > 0 &&
+        happyAgentThinkingLevelValid(speaker.effort)
+    );
+}
 
 /** The distinct non-empty strings of a stored list, newest `limit` kept. */
 function storedKeysParse(value: unknown, limit: number): readonly string[] {
@@ -498,6 +525,7 @@ export function happyAgentWorkspaceMemoryStoreCreate(
     let surfacesExpanded: readonly string[] = [];
     /** By window, least recently changed first, as `taskLayouts` is kept. */
     const taskLayouts = new Map<string, HappyAgentTaskLayout>();
+    const conferences = new Map<string, readonly HappyAgentConferenceSpeaker[]>();
     const stored = (() => {
         try {
             return persistence?.read();
@@ -507,6 +535,14 @@ export function happyAgentWorkspaceMemoryStoreCreate(
     })();
     if (stored && typeof stored === "object") {
         const document = stored as HappyAgentWorkspaceMemoryDocument;
+        if (Array.isArray(document.conferences)) {
+            for (const entry of document.conferences.slice(-CONFERENCES_LIMIT)) {
+                if (typeof entry?.sessionId !== "string" || !entry.sessionId) continue;
+                const speakers: unknown = entry.speakers;
+                if (Array.isArray(speakers) && speakers.length >= 2 && speakers.every(speakerValid))
+                    conferences.set(entry.sessionId, speakers);
+            }
+        }
         const storedGroups = document.groups;
         if (storedGroups && typeof storedGroups === "object")
             for (const [groupId, value] of Object.entries(storedGroups)) {
@@ -547,6 +583,14 @@ export function happyAgentWorkspaceMemoryStoreCreate(
         try {
             persistence.write({
                 groups: Object.fromEntries(groups),
+                ...(conferences.size === 0
+                    ? {}
+                    : {
+                          conferences: [...conferences].map(([sessionId, speakers]) => ({
+                              sessionId,
+                              speakers,
+                          })),
+                      }),
                 recentTabs,
                 ...(surfaceChatsShown.length === 0 ? {} : { surfaceChatsShown }),
                 ...(surfacesExpanded.length === 0 ? {} : { surfacesExpanded }),
@@ -643,6 +687,15 @@ export function happyAgentWorkspaceMemoryStoreCreate(
         surfacesExpandedRead: () => surfacesExpanded,
         surfacesExpandedWrite(surfaceIds) {
             surfacesExpanded = [...new Set(surfaceIds)].slice(-SURFACES_EXPANDED_LIMIT);
+            flush();
+        },
+        conferenceRead: (sessionId) => conferences.get(sessionId),
+        conferenceWrite(sessionId, speakers) {
+            const removed = conferences.delete(sessionId);
+            if (speakers.length >= 2) conferences.set(sessionId, speakers);
+            else if (!removed) return;
+            for (const id of [...conferences.keys()].slice(0, -CONFERENCES_LIMIT))
+                conferences.delete(id);
             flush();
         },
         taskLayoutRead: (agentId) => taskLayouts.get(agentId),

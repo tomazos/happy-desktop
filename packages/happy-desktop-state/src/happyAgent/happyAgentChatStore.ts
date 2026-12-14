@@ -58,6 +58,8 @@ import type {
     HappyAgentModelEffortRemembered,
     HappyAgentFailureSwitchTarget,
     HappyAgentModelSelection,
+    HappyAgentConferenceSpeaker,
+    HappyAgentConferenceProgress,
     HappyAgentPermissionMode,
     HappyAgentQueuedMessage,
     HappyAgentSelection,
@@ -700,6 +702,7 @@ export interface HappyAgentChatSnapshot {
     readonly session: Loadable<HappyAgentSession>;
     readonly entries: readonly ConversationEntry[];
     readonly runStatus: "idle" | "running";
+    readonly conference?: HappyAgentConferenceProgress;
     /** The latest message this client started during a running turn. */
     readonly steeringSendId?: string;
     /**
@@ -789,6 +792,7 @@ export interface HappyAgentChatStore {
         refused?: (error: UserError) => void,
         /** Files already uploaded to this Happy Cloud conversation. */
         files?: readonly HappyCloudFileBlock[],
+        conference?: readonly HappyAgentConferenceSpeaker[],
     ): Promise<void>;
     /** Exact-text human confirmation from voice. Never routes text into a pending question. */
     voiceMessageSendConfirmed(
@@ -1258,6 +1262,7 @@ export function happyAgentChatStoreCreate(
             session: sessionLoadable(),
             entries,
             runStatus,
+            ...(connected?.conference ? { conference: connected.conference } : {}),
             ...(steeringSendId === undefined ? {} : { steeringSendId }),
             subagentsRunning: connected?.subagentsRunning ?? false,
             workingPhase: workingPhaseProject(connected, waitingForModel),
@@ -1622,16 +1627,30 @@ export function happyAgentChatStoreCreate(
                 });
                 output({ type: "messageSent", sessionId, steered });
             }),
-        messageSend: (text, images, refused, files) =>
+        messageSend: (text, images, refused, files, conference) =>
             rejecting(async () => {
                 if (!arrived()) await arrivalWait();
-                const pendingQuestion = store.getState().pendingUserInputs[0];
+                const current = store.getState();
+                const pendingQuestion = current.pendingUserInputs[0];
                 const steered = runStatus === "running";
+                if (conference) {
+                    if (current.modelLocked) throw new UserError("This chat has a fixed model.");
+                    if (
+                        steered ||
+                        pendingQuestion ||
+                        current.conference ||
+                        current.queuedMessages.length
+                    )
+                        throw new UserError(
+                            "Wait for the current turn to finish or stop it before starting a conference.",
+                        );
+                }
                 const mutationId = deps.connectActions.sendMessage(
                     sessionId,
                     (images && images.length > 0) || (files && files.length > 0)
                         ? {
                               text,
+                              ...(conference ? { conference } : {}),
                               content: [
                                   { type: "text", text },
                                   ...(images ?? []).map((image) => ({
@@ -1642,7 +1661,9 @@ export function happyAgentChatStoreCreate(
                                   ...(files ?? []).map((file) => ({ ...file })),
                               ],
                           }
-                        : text,
+                        : conference
+                          ? { text, conference }
+                          : text,
                     (id) => {
                         if (steered) steeringSendId = id;
                     },

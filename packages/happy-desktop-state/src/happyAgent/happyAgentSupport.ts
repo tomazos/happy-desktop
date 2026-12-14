@@ -113,6 +113,10 @@ const THINKING_LABELS: Record<HappyAgentThinkingLevel, string> = {
     ultra: "Ultra",
 };
 
+export function happyAgentThinkingLevelValid(value: unknown): value is HappyAgentThinkingLevel {
+    return typeof value === "string" && Object.hasOwn(THINKING_LABELS, value);
+}
+
 export function happyAgentThinkingLabel(level: HappyAgentThinkingLevel): string {
     return THINKING_LABELS[level];
 }

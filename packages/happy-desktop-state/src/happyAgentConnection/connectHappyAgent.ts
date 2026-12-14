@@ -59,6 +59,12 @@ import {
 import { happyAgentServiceTierToWire } from "../happyAgentServiceTier.js";
 import { botAccessChangedRead, updateBotRequestOf, type ClusterBot } from "./clusterBot.js";
 import { ChatStore } from "./ChatStore.js";
+import {
+    conferenceAdvance,
+    conferencePrompt,
+    conferenceTurn,
+    type ConferenceTurn,
+} from "./conference.js";
 import { userProfilesCreate, type UserProfile } from "./userProfiles.js";
 import { happyAgentImageUrl } from "../utils/happyAgentImageUrl.js";
 import { happyAgentSyncCreate, type HappyAgentHealth } from "./happyAgentSync.js";
@@ -128,6 +134,7 @@ import type {
     CreateSessionInput,
     CreateTaskMode,
     DraftUpdate,
+    FailureElement,
     GroupDelta,
     GroupsChanges,
     GroupTarget,
@@ -137,6 +144,7 @@ import type {
     HappyAgentConnection,
     HappyAgentDrain,
     HappyAgentGroupsSubscriptionOptions,
+    HappyAgentSessionConnection,
     HappyAgentSessionSubscriptionOptions,
     HappyAgentTeammate,
     ServerCompatibility,
@@ -307,6 +315,9 @@ interface SessionSubscriber extends HappyAgentSessionSubscriptionOptions {
 }
 
 interface SessionEntry {
+    conference?: ConferenceTurn;
+    conferenceReader?: HappyAgentSessionConnection;
+    conferenceFailure?: FailureElement;
     id: string;
     store: ChatStore;
     subscribers: Set<SessionSubscriber>;
@@ -1303,6 +1314,7 @@ export function connectHappyAgent(options: ConnectHappyAgentOptions): HappyAgent
         const projection = projectionOf(entry);
         if (projection === undefined) return;
         let session = projectSession(projection);
+        if (entry.conference) session = { ...session, conference: entry.conference.progress };
         if (!entry.historyLoaded) session = { ...session, historyLoading: true };
         if (entry.loadingMore) session = { ...session, loadingMore: true };
         if (entry.loadMoreError !== undefined) {
@@ -1311,7 +1323,11 @@ export function connectHappyAgent(options: ConnectHappyAgentOptions): HappyAgent
         // An event that changed nothing in the transcript still rebuilds this
         // array, out of the same row objects. Handing back the previous array
         // lets every reader downstream settle it with one comparison.
-        const elements = elementsReuse(entry.store.elements(), projectElements(projection));
+        const projected = projectElements(projection);
+        const elements = elementsReuse(
+            entry.store.elements(),
+            entry.conferenceFailure ? [...projected, entry.conferenceFailure] : projected,
+        );
         const deltas = entry.store.replace(elements, session);
         for (const subscriber of entry.subscribers) {
             if (subscriber.closed) continue;
@@ -3820,6 +3836,13 @@ export function connectHappyAgent(options: ConnectHappyAgentOptions): HappyAgent
             return;
         }
         if (message.role === "user") {
+            // A human on another device can take the floor before this run ends.
+            if (
+                entry?.conference &&
+                message.id !== entry.conference.messageId &&
+                message.status === "pending"
+            )
+                conferenceEnd(entry);
             rememberUserMessageId(message.id);
             adoptMessageMode(agentId, message.mode);
         } else if (
@@ -4995,9 +5018,12 @@ export function connectHappyAgent(options: ConnectHappyAgentOptions): HappyAgent
         sessionId: string,
         request: SendMessageRequest,
         confirmed: Promise<void>,
+        conference?: ConferenceTurn,
     ): Promise<SendMessageResponse | undefined> => {
         let retryMs = INITIAL_SEND_RETRY_MS;
         for (let attempt = 1; ; attempt += 1) {
+            if (conference && sessions.get(sessionId)?.conference !== conference)
+                throw new UserError("Conference stopped.");
             try {
                 return await Promise.race([
                     client.sendMessage(sessionId, request, { signal: deadlineSignal() }),
@@ -5595,7 +5621,7 @@ export function connectHappyAgent(options: ConnectHappyAgentOptions): HappyAgent
     background(runUpdates());
     background(runGitWatchRenewal());
 
-    return {
+    const connection = {
         happyCloud,
         conversationIdOf: (agent) => agentOwned(agent).workspaceId,
         conversationAt(groupId) {
@@ -6089,13 +6115,12 @@ export function connectHappyAgent(options: ConnectHappyAgentOptions): HappyAgent
         markSessionRead(sessionId) {
             return sessionReadMark(sessionId);
         },
-        sendMessage(sessionId, message, prepared) {
-            const mutationId = nextId();
-            const acceptance = sendAcceptanceCreate(mutationId);
+        sendMessage(sessionId, message, prepared, continuation?: ConferenceTurn): string {
+            const mutationId = continuation?.messageId ?? nextId();
             const created = sessionCreations.get(sessionId);
             const agent = sessions.get(sessionId)?.agent ?? agentOf(sessionId);
             if (agent === undefined || config === undefined) {
-                acceptance.reject(new Error("The agent is not loaded."));
+                sendAcceptanceCreate(mutationId).reject(new Error("The agent is not loaded."));
                 reportMutationFailure(
                     "send_message",
                     mutationId,
@@ -6104,7 +6129,7 @@ export function connectHappyAgent(options: ConnectHappyAgentOptions): HappyAgent
                 return mutationId;
             }
             const input = typeof message === "string" ? { text: message } : message;
-            const mode = modeOf(
+            const currentMode = modeOf(
                 config,
                 agentDrafts.get(sessionId),
                 agentModes.get(sessionId),
@@ -6140,19 +6165,58 @@ export function connectHappyAgent(options: ConnectHappyAgentOptions): HappyAgent
                           ),
                           ...files.map((block) => `[file:${block.name}]`),
                       ].join("");
-            // Always steer: a message sent mid-run interrupts the run rather
-            // than waiting behind it, and on an idle agent the daemon treats
-            // steer and queue identically.
-            const delivery = "steer" as const;
+            let entry = sessions.get(sessionId);
+            let turn = continuation;
+            if (input.conference?.length) {
+                entry ??= sessionEntryCreate(sessionId);
+                if (
+                    entry.conference ||
+                    agent.status !== "idle" ||
+                    agent.pendingQuestionId != null ||
+                    entry.question?.status === "pending" ||
+                    agentArchived(agent) ||
+                    runsOrderedOf(entry).some((run) => run.status === "running") ||
+                    [...entry.messages.values()].some(
+                        ({ message }) => message.role === "user" && message.status === "pending",
+                    )
+                )
+                    throw new UserError(
+                        "Wait for the current turn to finish before starting a conference.",
+                    );
+                turn = conferenceTurn(
+                    config,
+                    {
+                        initialMode: currentMode,
+                        question: requestText,
+                        attachments: input.content?.filter(
+                            (block) => block.type === "image" || block.type === "file",
+                        ),
+                        roundId: mutationId,
+                        speakers: input.conference.map((speaker) => ({ ...speaker })),
+                        previous: [],
+                    },
+                    mutationId,
+                    currentMode.permissionMode,
+                );
+            } else if (!continuation && entry?.conference) {
+                // Another user turn takes precedence, even between two speakers.
+                conferenceEnd(entry);
+            }
+            const acceptance = sendAcceptanceCreate(mutationId);
+            const mode = turn?.mode ?? currentMode;
+            const tag = turn ? { clientMetadata: { happyConference: turn.metadata } } : {};
+            // Normal sends steer. A speaker must never interrupt another run.
+            const delivery = turn ? "queue" : "steer";
             let confirmSend!: () => void;
             const confirmed = new Promise<void>((resolve) => {
                 confirmSend = resolve;
             });
             sendConfirmations.set(mutationId, confirmSend);
             rememberUserMessageId(mutationId);
-            const entry = sessions.get(sessionId);
             if (entry !== undefined) {
                 prepared?.(mutationId);
+                entry.conferenceFailure = undefined;
+                if (turn) entry.conference = turn;
                 entry.messages.set(mutationId, {
                     message: {
                         id: mutationId,
@@ -6162,6 +6226,7 @@ export function connectHappyAgent(options: ConnectHappyAgentOptions): HappyAgent
                         // before the server answers.
                         content: [...content, ...files] as unknown as typeof content,
                         metadata: {},
+                        ...tag,
                         status: "pending",
                         delivery,
                         mode,
@@ -6170,6 +6235,19 @@ export function connectHappyAgent(options: ConnectHappyAgentOptions): HappyAgent
                     runId: null,
                     pendingSend: true,
                 });
+                if (turn && !entry.conferenceReader) {
+                    // Keep the session subscribed across navigation and journal reconciliation.
+                    // Observe each published batch after it settles, outside subscriber iteration.
+                    const watched = entry;
+                    entry.conferenceReader = connection.connectSession({
+                        sessionId,
+                        onChange: () => {
+                            const speaker = watched.conference;
+                            if (speaker) queueMicrotask(() => conferenceCheck(watched, speaker));
+                        },
+                    });
+                    entry.conferenceReader.followingSet?.(true);
+                }
                 publishSession(entry);
             }
             return mutation(
@@ -6183,6 +6261,7 @@ export function connectHappyAgent(options: ConnectHappyAgentOptions): HappyAgent
                         {
                             id: mutationId,
                             text: requestText,
+                            ...tag,
                             ...(richContent.length === 0 && files.length === 0
                                 ? {}
                                 : {
@@ -6201,6 +6280,7 @@ export function connectHappyAgent(options: ConnectHappyAgentOptions): HappyAgent
                                 : {}),
                         },
                         confirmed,
+                        turn,
                     );
                     if (response !== undefined) await ensureMessageUsers([response.message]);
                     return response;
@@ -6235,10 +6315,19 @@ export function connectHappyAgent(options: ConnectHappyAgentOptions): HappyAgent
                     }
                     acceptance.accept();
                 },
-                () => {
+                (error) => {
                     sendConfirmations.delete(mutationId);
                     const current = sessions.get(sessionId);
                     const message = current?.messages.get(mutationId);
+                    const cancelled = turn !== undefined && current?.conference !== turn;
+                    if (turn && current?.conference === turn && (!message || message.pendingSend)) {
+                        conferenceEnd(
+                            current,
+                            continuation
+                                ? `Conference stopped at ${turn.progress.modelName}. ${happyAgentUserError(error).message}`
+                                : undefined,
+                        );
+                    }
                     if (current !== undefined && message?.pendingSend) {
                         current.messages.delete(mutationId);
                         publishSession(current);
@@ -6247,7 +6336,7 @@ export function connectHappyAgent(options: ConnectHappyAgentOptions): HappyAgent
                                 "The message was not accepted. Your local draft is retained.",
                             ),
                         );
-                        return true;
+                        return !cancelled;
                     }
                     // The event stream or bootstrap already confirmed this ID;
                     // a lost HTTP response must not turn a delivered message
@@ -6259,7 +6348,7 @@ export function connectHappyAgent(options: ConnectHappyAgentOptions): HappyAgent
                             ),
                         );
                     else acceptance.accept();
-                    return message === undefined;
+                    return !cancelled && message === undefined;
                 },
                 sessionId,
                 // Each send starts independently, including while another send
@@ -6271,6 +6360,7 @@ export function connectHappyAgent(options: ConnectHappyAgentOptions): HappyAgent
             if (entry === undefined || entry.subscribers.size === 0 || config === undefined)
                 return false;
             if (entry.messages.has(message.id)) return true;
+            if (entry.conference) conferenceEnd(entry);
             rememberUserMessageId(message.id);
             entry.messages.set(message.id, {
                 message: {
@@ -6428,6 +6518,8 @@ export function connectHappyAgent(options: ConnectHappyAgentOptions): HappyAgent
             );
         },
         stopRun(sessionId) {
+            const entry = sessions.get(sessionId);
+            if (entry?.conference) conferenceEnd(entry);
             const mutationId = nextId();
             return mutation(
                 "stop_run",
@@ -7418,7 +7510,58 @@ export function connectHappyAgent(options: ConnectHappyAgentOptions): HappyAgent
             currentRuns.clear();
             resyncBufferedEvents.length = 0;
         },
-    };
+    } satisfies HappyAgentConnection;
+
+    return connection;
+
+    function conferenceEnd(entry: SessionEntry, reason?: string): void {
+        const turn = entry.conference;
+        if (!turn) return;
+        entry.conference = undefined;
+        const reader = entry.conferenceReader;
+        entry.conferenceReader = undefined;
+        if (reason) {
+            const runId = entry.messages.get(turn.messageId)?.runId ?? turn.messageId;
+            entry.conferenceFailure = {
+                id: `conference-failed:${turn.messageId}`,
+                groupId: runId,
+                runId,
+                createdAt: now(),
+                kind: "failure",
+                outcome: "failed",
+                reason,
+            };
+        }
+        reader?.close();
+        publishSession(entry);
+    }
+
+    function conferenceCheck(entry: SessionEntry, turn: ConferenceTurn): void {
+        if (closed || entry.conference !== turn || sessions.get(entry.id) !== entry) return;
+        if (!entry.agent || agentArchived(entry.agent)) return conferenceEnd(entry);
+        if (entry.hydrating || entry.reconcileRequired || !entry.historyLoaded || !config) return;
+        try {
+            const next = conferenceAdvance(turn, runsOrderedOf(entry), entry.messages);
+            if (next === "wait") return;
+            if (next === "end") return conferenceEnd(entry);
+            if (
+                writesHeld() ||
+                entry.question?.status === "pending" ||
+                entry.agent.pendingQuestionId != null
+            )
+                return;
+            const mode = modeOf(
+                config,
+                agentDrafts.get(entry.id),
+                agentModes.get(entry.id),
+                intendedModes.get(entry.id),
+            );
+            const speaker = conferenceTurn(config, next, nextId(), mode.permissionMode);
+            connection.sendMessage(entry.id, conferencePrompt(speaker), undefined, speaker);
+        } catch (error) {
+            conferenceEnd(entry, happyAgentUserError(error).message);
+        }
+    }
 
     async function loadEarlier(entry: SessionEntry, token: string): Promise<void> {
         if (entry.loadingMore || !entry.hasMore) return;

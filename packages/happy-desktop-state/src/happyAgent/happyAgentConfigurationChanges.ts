@@ -13,6 +13,11 @@ const EFFORT_LABELS: Readonly<Record<string, string>> = {
     ultra: "Ultra",
 };
 
+/** The same effort name on model-switch notices and conference speakers. */
+export function happyAgentEffortLabel(effort: string): string {
+    return EFFORT_LABELS[effort] ?? effort;
+}
+
 /**
  * Only durable execution identity decides a switch; the current catalog only
  * names what changed. A model or account the catalog no longer lists keeps its ID.
@@ -70,7 +75,7 @@ export function happyAgentConfigurationChanges(
     if (before.effort !== after.effort)
         changes.push({
             field: "effort",
-            text: `Effort ${EFFORT_LABELS[before.effort] ?? before.effort} → ${EFFORT_LABELS[after.effort] ?? after.effort}`,
+            text: `Effort ${happyAgentEffortLabel(before.effort)} → ${happyAgentEffortLabel(after.effort)}`,
         });
     // Retired modes read as Auto, so a change to or from one may state nothing.
     const accessBefore = happyAgentPermissionModeRead(before.permissionMode);

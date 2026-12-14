@@ -643,6 +643,13 @@ function happyAgentConnectGroupProject(
     const hasTerminalFailure = elements.some(
         (element) => element.kind === "failure" && element.outcome === "failed",
     );
+    // A configuration block can precede the user message it describes. Match the
+    // opening selection only, leaving later switches and permission changes intact.
+    const speaker = elements.find(
+        (element) =>
+            element.kind === "system_notice" && element.structured?.kind === "conference_speaker",
+    );
+    let opening = speaker?.kind === "system_notice" ? speaker.structured : undefined;
     for (const element of elements) {
         const sequence = sequenceOf(entries.length);
         switch (element.kind) {
@@ -759,6 +766,17 @@ function happyAgentConnectGroupProject(
                 // any notice whose structured kind this build does not know,
                 // keeps Happy Agent's complete sentence as an ordinary service line.
                 const structured = element.structured;
+                if (structured?.kind === "conference_speaker") {
+                    entries.push({
+                        kind: "notice",
+                        id: element.id,
+                        variant: "configuration",
+                        level: "info",
+                        text: element.text,
+                        sequence,
+                    });
+                    break;
+                }
                 entries.push(
                     structured?.kind === "compute_preparation"
                         ? {
@@ -992,7 +1010,15 @@ function happyAgentConnectGroupProject(
                     element.configuration,
                     input.models ?? [],
                     input.providers ?? [],
-                ))
+                )) {
+                    if (
+                        opening?.kind === "conference_speaker" &&
+                        ((field === "model" &&
+                            opening.modelId === element.configuration.after.modelId) ||
+                            (field === "effort" &&
+                                opening.effort === element.configuration.after.effort))
+                    )
+                        continue;
                     entries.push({
                         kind: "notice",
                         id: `${element.id}:change:${field}`,
@@ -1001,6 +1027,8 @@ function happyAgentConnectGroupProject(
                         text,
                         sequence: sequenceOf(entries.length),
                     });
+                }
+                opening = undefined;
                 break;
             case "failure": {
                 const modelName = input.models?.find(

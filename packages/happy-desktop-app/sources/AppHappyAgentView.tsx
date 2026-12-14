@@ -173,6 +173,8 @@ import type {
     HappyAgentIntegrationStore,
     HappyAgentGroupId,
     HappyAgentMenusSnapshot,
+    HappyAgentConferenceSpeaker,
+    HappyAgentConferenceProgress,
     HappyAgentModelStore,
     HappyAgentModelSelection,
     HappyAgentNavigationOrderStore,
@@ -261,6 +263,7 @@ import {
     HAPPY_AGENT_FILE_LINK_READ_ONLY_REFUSAL,
     HAPPY_AGENT_PANEL_FILE_VIEW_ID,
     agentAuthor,
+    happyAgentThinkingLevelValid,
     happyAgentChangeTiersAssign,
     happyAgentArtifactAuthorLabel,
     happyAgentArtifactCatalogStoreNoop,
@@ -353,6 +356,7 @@ import {
     CodeEditor,
     ComposerFooterBar,
     ComposerModelControl,
+    ComposerConferenceControl,
     type ComposerModelUsageWatch,
     ConversationDock,
     PaneHeader,
@@ -10298,6 +10302,7 @@ function HappyAgentWorkspaceSurface(props: HappyAgentWorkspaceSurfaceProps) {
             <HappyAgentGroupComposer
                 {...chiefOfStaffNameProps(workspace.list.bots)}
                 composer={workspace.groupComposer}
+                conference={workspace.groupConference}
                 composerNotice={workspaceComposerNotice}
                 modelUsageWatch={modelUsageWatch}
                 modelUses={props.modelUses}
@@ -12650,11 +12655,18 @@ function HappyAgentFilePreview(props: {
 function HappyAgentComposerDock(
     props: Omit<ConversationDockProps, "composer" | "attachmentCompressions"> & {
         composer: ComposerSource;
+        conference?: {
+            menus: HappyAgentMenusSnapshot | undefined;
+            speakers: readonly HappyAgentConferenceSpeaker[] | undefined;
+            progress?: HappyAgentConferenceProgress | undefined;
+            disabled?: boolean;
+            update: (speakers: readonly HappyAgentConferenceSpeaker[]) => void;
+        };
         /** How far large draft videos have got with being made smaller; its own subscription. */
         attachmentCompressions: HappyAgentAttachmentCompressionsStore;
     },
 ) {
-    const { attachmentCompressions: compressionsStore, ...dockProps } = props;
+    const { attachmentCompressions: compressionsStore, conference, ...dockProps } = props;
     const composer = useSyncExternalStore(
         props.composer.subscribe,
         props.composer.get,
@@ -12665,11 +12677,50 @@ function HappyAgentComposerDock(
         compressionsStore.get,
         compressionsStore.get,
     );
+    const menus = conference?.menus;
+    const active = !!conference?.progress || !!conference?.speakers?.length;
     return (
         <ConversationDock
             {...dockProps}
             attachmentCompressions={attachmentCompressions}
             composer={composer}
+            submitDisabled={!!props.submitDisabled || (active && !!props.running)}
+            composerControls={
+                <>
+                    {!active && props.composerControls}
+                    {menus && conference && (
+                        <ComposerConferenceControl
+                            key={composer.scopeId}
+                            options={menus.modelOptions}
+                            current={{
+                                providerId: menus.currentProviderId,
+                                modelId: menus.currentModelId,
+                                ...(menus.currentEffort ? { effort: menus.currentEffort } : {}),
+                            }}
+                            speakers={conference.speakers ?? []}
+                            disabled={
+                                !!(
+                                    props.disabled ||
+                                    conference.disabled ||
+                                    props.running ||
+                                    composer.voiceDraft ||
+                                    composer.submission.status === "pending"
+                                )
+                            }
+                            {...(conference.progress ? { progress: conference.progress } : {})}
+                            {...(props.onAbort ? { onStop: props.onAbort } : {})}
+                            onChange={(rows) => {
+                                const speakers: HappyAgentConferenceSpeaker[] = [];
+                                for (const row of rows) {
+                                    if (!happyAgentThinkingLevelValid(row.effort)) return;
+                                    speakers.push({ ...row, effort: row.effort });
+                                }
+                                conference.update(speakers);
+                            }}
+                        />
+                    )}
+                </>
+            }
         />
     );
 }
@@ -12752,6 +12803,7 @@ function HappyAgentGroupComposer(props: {
      * what keeps the composer from waiting on it.
      */
     draftMenus?: HappyAgentMenusSnapshot;
+    conference: readonly HappyAgentConferenceSpeaker[] | undefined;
     focusOnType: boolean;
     /** The group being written into. Arriving at another one takes the caret. */
     groupId: string;
@@ -12781,6 +12833,11 @@ function HappyAgentGroupComposer(props: {
                 <HappyAgentComposerDock
                     attachmentCompressions={workspace.attachmentCompressions}
                     composer={props.composer}
+                    conference={{
+                        menus: draftMenus,
+                        speakers: props.conference,
+                        update: workspace.sessionConferenceUpdate,
+                    }}
                     disabled={modelsNotConfigured}
                     disabledNote={MODELS_NOT_CONFIGURED_NOTE}
                     composerFocusOnType={props.focusOnType && !modelsNotConfigured}
@@ -13912,6 +13969,13 @@ function HappyAgentConversationSurface(props: {
                 <HappyAgentComposerDock
                     attachmentCompressions={props.workspace.attachmentCompressions}
                     composer={conversation.composer}
+                    conference={{
+                        menus: conversation.menus,
+                        speakers: conversation.conference,
+                        progress: conversation.conferenceProgress,
+                        disabled: !configurable || conversation.modelLocked,
+                        update: workspace.sessionConferenceUpdate,
+                    }}
                     disabled={composerDisabled}
                     {...(!props.readOnly && modelsNotConfigured
                         ? { disabledNote: MODELS_NOT_CONFIGURED_NOTE }
@@ -13990,11 +14054,12 @@ function HappyAgentConversationSurface(props: {
                     }
                     onComposerSend={() => {
                         if (!modelsNotConfigured && props.happyAgentOnline()) {
-                            modelUseRecord(
-                                props.modelUses,
-                                conversation.menus,
-                                conversation.composer,
-                            );
+                            if (!conversation.conference)
+                                modelUseRecord(
+                                    props.modelUses,
+                                    conversation.menus,
+                                    conversation.composer,
+                                );
                             workspace.composerTextSubmit();
                         }
                     }}
@@ -14703,6 +14768,12 @@ function HappyAgentCreateBotSurface(props: {
                 <HappyAgentComposerDock
                     attachmentCompressions={props.workspace.attachmentCompressions}
                     composer={botCreate.composer}
+                    conference={{
+                        menus,
+                        speakers: botCreate.conference,
+                        disabled: botCreate.submitting,
+                        update: store.createConferenceUpdate,
+                    }}
                     // The composer stays live while the host makes the bot: what is
                     // typed meanwhile follows the reader into the conversation, and a
                     // composer that greyed out for the host's round trip would be the
@@ -14838,6 +14909,12 @@ function HappyAgentCreateTaskSurface(props: {
                 <HappyAgentComposerDock
                     attachmentCompressions={props.workspace.attachmentCompressions}
                     composer={taskCreate.composer}
+                    conference={{
+                        menus,
+                        speakers: taskCreate.conference,
+                        disabled: taskCreate.submitting,
+                        update: store.createConferenceUpdate,
+                    }}
                     composerFocusOnType
                     composerFocusKey={taskCreate.composer.get().scopeId}
                     composerControls={

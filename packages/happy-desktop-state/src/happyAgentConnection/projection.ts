@@ -1,4 +1,6 @@
 import { agentArchived, agentArchivedAt } from "./agentArchived.js";
+import { conferenceMetadataRead } from "./conferenceHandoff.js";
+import { happyAgentEffortLabel } from "../happyAgent/happyAgentConfigurationChanges.js";
 import { happyAgentGenUiActionResultRead } from "../happyAgent/happyAgentGenUiActionResult.js";
 import { happyAgentPreviewResultRead } from "../happyAgent/happyAgentPreviewsStore.js";
 import { happyAgentToolCheckoutsRead } from "../happyAgent/happyAgentCheckoutsStore.js";
@@ -625,7 +627,11 @@ function runProduced(elements: readonly ChatElement[], from: number, runId: stri
  * work itself. A run that has only these to show for itself is still waiting.
  */
 export function chatElementRequest(element: ChatElement): boolean {
-    return element.kind === "user_message" || element.kind === "inbound_agent_message";
+    return (
+        element.kind === "user_message" ||
+        element.kind === "inbound_agent_message" ||
+        (element.kind === "system_notice" && element.structured?.kind === "conference_speaker")
+    );
 }
 
 /** A locally seeded greeting is ready to read, but doesn't count as live run output. */
@@ -1881,6 +1887,23 @@ function messageElementsProject(
     const elementId = message.id;
     const base = { groupId: runId, runId, createdAt: message.createdAt };
     if (message.role === "user") {
+        // A conference sends one real request, then one continuation per speaker.
+        // The same durable caption stands in for each continuation from echo to history.
+        const conference = conferenceMetadataRead(message, reader.currentUserId);
+        const speaker: SystemNoticeElement | undefined = conference
+            ? {
+                  ...base,
+                  id: `message:${elementId}:speaker`,
+                  kind: "system_notice",
+                  structured: {
+                      kind: "conference_speaker",
+                      modelId: message.mode.modelId,
+                      effort: conference.effort,
+                  },
+                  text: `Speaker ${conference.index + 1} of ${conference.count} · ${conference.modelName} · ${happyAgentEffortLabel(conference.effort)}`,
+              }
+            : undefined;
+        if (speaker && conference?.index !== 0) return [speaker];
         const senderAgent = senderAgentOf(message, reader);
         const files = userMessageFiles(message);
         const text = messageText(message);
@@ -1926,6 +1949,7 @@ function messageElementsProject(
                     )
                     .map((block) => ({ data: block.data, mediaType: block.mimeType })),
             },
+            ...(speaker ? [speaker] : []),
         ];
     }
 

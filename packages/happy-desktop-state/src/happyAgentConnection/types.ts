@@ -28,6 +28,8 @@ import type { HappyAgentDebugLogInput } from "../happyAgent/happyAgentDebugLogSt
 import type {
     HappyAgentAnsweredUserInput,
     HappyAgentAvatarImage,
+    HappyAgentConferenceProgress,
+    HappyAgentConferenceSpeaker,
     HappyAgentPermissionMode,
     HappyAgentSubtaskActivity,
 } from "../happyAgent/happyAgentTypes.js";
@@ -234,6 +236,7 @@ export interface SystemNoticeElement extends BaseChatElement {
     text: string;
     structured?:
         | { readonly kind: "owner_request" }
+        | { readonly kind: "conference_speaker"; readonly modelId: string; readonly effort: string }
         /** A member left the task, or joined or rejoined it; the text names them. */
         | { readonly kind: "member_left"; readonly userId: string }
         | { readonly kind: "member_joined"; readonly userId: string }
@@ -517,6 +520,8 @@ export interface SessionUsage {
 }
 
 export interface SessionState {
+    /** The current speaker, including while its message is waiting for a run. */
+    conference?: HappyAgentConferenceProgress;
     /** True until the first durable history snapshot arrives, even if selection is already known. */
     historyLoading?: boolean;
     /** Whether this session's own mode or draft is available, rather than a catalog fallback. */
@@ -1087,6 +1092,8 @@ export interface HappyAgentGroupsConnection {
 }
 
 export interface SendMessageInput {
+    /** Only an explicit send can start a conference, never a transcript replay. */
+    conference?: readonly HappyAgentConferenceSpeaker[];
     content?: readonly (
         | { type: "text"; text: string }
         | { type: "image"; mediaType: string; data: string }

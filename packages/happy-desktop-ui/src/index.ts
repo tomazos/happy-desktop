@@ -188,6 +188,13 @@ export {
     type ComposerAttachmentPreviewsProps,
 } from "./ComposerAttachmentPreviews";
 export {
+    ComposerConferenceControl,
+    type ComposerConferenceControlProps,
+    type ComposerConferenceOption,
+    type ComposerConferenceProgress,
+    type ComposerConferenceSpeaker,
+} from "./ComposerConferenceControl";
+export {
     ComposerModelControl,
     type ComposerModelAccount,
     type ComposerModelAccountUsage,

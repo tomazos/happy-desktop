@@ -743,7 +743,7 @@ export function Composer(props: ComposerProps) {
         !props.running && Boolean(props.subagentsRunning && props.onSubagentsStop);
     const stopShown = () =>
         (Boolean(props.running && props.onStop) || subagentsStopOffered()) &&
-        (busy || props.value.trim().length === 0);
+        (busy || props.submitDisabled === true || props.value.trim().length === 0);
     /*
      * The question belongs to the moment it was asked. Once the subagents are
      * done, the conversation's own turn has started, or the circle has gone

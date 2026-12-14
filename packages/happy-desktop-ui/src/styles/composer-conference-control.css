@@ -1,0 +1,77 @@
+/* C-395 Composer conference control. */
+.happy-conference,
+.happy-conference__list {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    align-items: flex-start;
+}
+
+.happy-conference__list {
+    width: 100%;
+    gap: 8px;
+    align-items: stretch;
+}
+
+.happy-conference__row,
+.happy-conference__actions,
+.happy-conference__number {
+    display: flex;
+    align-items: center;
+}
+
+.happy-conference__row {
+    align-items: flex-end;
+    gap: 8px;
+}
+
+.happy-conference__actions,
+.happy-conference__number {
+    flex: none;
+    height: 36px;
+}
+
+.happy-conference__number > span {
+    display: flex;
+    width: 24px;
+    height: 24px;
+    align-items: center;
+    justify-content: center;
+    color: var(--text);
+    background: var(--surface-selected);
+    border-radius: var(--happy-radius-pill);
+    font-size: 12px;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+}
+
+.happy-conference__row[aria-current="step"] .happy-conference__number > span {
+    color: var(--button-primary-tint);
+    background: var(--button-primary-background);
+}
+
+.happy-conference__model {
+    flex: 1;
+    min-width: 0;
+}
+
+.happy-conference__effort {
+    flex: 0 1 124px;
+    min-width: 84px;
+}
+
+.happy-conference__alert {
+    color: var(--box-error-text);
+}
+
+@media (max-width: 500px) {
+    .happy-conference__row {
+        flex-wrap: wrap;
+    }
+    .happy-conference__model {
+        flex-basis: calc(100% - 32px);
+    }
+    .happy-conference__effort {
+        flex-grow: 1;
+    }
+}
