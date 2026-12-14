@@ -1,5 +1,5 @@
 import { agentArchived, agentArchivedAt } from "./agentArchived.js";
-import { conferenceMetadataRead } from "./conferenceHandoff.js";
+import { conferenceCaptionRead } from "./conferenceProtocol.js";
 import { happyAgentEffortLabel } from "../happyAgent/happyAgentConfigurationChanges.js";
 import { happyAgentGenUiActionResultRead } from "../happyAgent/happyAgentGenUiActionResult.js";
 import { happyAgentPreviewResultRead } from "../happyAgent/happyAgentPreviewsStore.js";
@@ -1886,24 +1886,24 @@ function messageElementsProject(
     const { message } = entry;
     const elementId = message.id;
     const base = { groupId: runId, runId, createdAt: message.createdAt };
+    // The daemon stores one human request and then system events. V1 continuations
+    // were queued user messages, but have the same stable speaker caption.
+    const conference = conferenceCaptionRead(message, reader.currentUserId);
+    const speaker: SystemNoticeElement | undefined = conference
+        ? {
+              ...base,
+              id: `message:${elementId}:speaker`,
+              kind: "system_notice",
+              structured: {
+                  kind: "conference_speaker",
+                  modelId: conference.modelId,
+                  effort: conference.effort,
+              },
+              text: `Speaker ${conference.index + 1} of ${conference.count} · ${conference.modelName} · ${happyAgentEffortLabel(conference.effort)}`,
+          }
+        : undefined;
+    if (speaker && conference?.index !== 0) return [speaker];
     if (message.role === "user") {
-        // A conference sends one real request, then one continuation per speaker.
-        // The same durable caption stands in for each continuation from echo to history.
-        const conference = conferenceMetadataRead(message, reader.currentUserId);
-        const speaker: SystemNoticeElement | undefined = conference
-            ? {
-                  ...base,
-                  id: `message:${elementId}:speaker`,
-                  kind: "system_notice",
-                  structured: {
-                      kind: "conference_speaker",
-                      modelId: message.mode.modelId,
-                      effort: conference.effort,
-                  },
-                  text: `Speaker ${conference.index + 1} of ${conference.count} · ${conference.modelName} · ${happyAgentEffortLabel(conference.effort)}`,
-              }
-            : undefined;
-        if (speaker && conference?.index !== 0) return [speaker];
         const senderAgent = senderAgentOf(message, reader);
         const files = userMessageFiles(message);
         const text = messageText(message);

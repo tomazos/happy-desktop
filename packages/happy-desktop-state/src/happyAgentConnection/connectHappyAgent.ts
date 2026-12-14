@@ -40,8 +40,6 @@ import {
     type Project,
     type Question,
     type Run,
-    type SendMessageRequest,
-    type SendMessageResponse,
     type SlashCommand,
     type Task,
     type TaskMembership,
@@ -59,12 +57,12 @@ import {
 import { happyAgentServiceTierToWire } from "../happyAgentServiceTier.js";
 import { botAccessChangedRead, updateBotRequestOf, type ClusterBot } from "./clusterBot.js";
 import { ChatStore } from "./ChatStore.js";
+import { conferenceAdvance, conferenceTurn, type ConferenceTurn } from "./conference.js";
 import {
-    conferenceAdvance,
-    conferencePrompt,
-    conferenceTurn,
-    type ConferenceTurn,
-} from "./conference.js";
+    conferenceEventRead,
+    type DesktopSendMessageRequest,
+    type DesktopSendMessageResponse,
+} from "./conferenceProtocol.js";
 import { userProfilesCreate, type UserProfile } from "./userProfiles.js";
 import { happyAgentImageUrl } from "../utils/happyAgentImageUrl.js";
 import { happyAgentSyncCreate, type HappyAgentHealth } from "./happyAgentSync.js";
@@ -1314,7 +1312,18 @@ export function connectHappyAgent(options: ConnectHappyAgentOptions): HappyAgent
         const projection = projectionOf(entry);
         if (projection === undefined) return;
         let session = projectSession(projection);
-        if (entry.conference) session = { ...session, conference: entry.conference.progress };
+        if (entry.conference) {
+            const { messageId, progress } = entry.conference;
+            const sent = entry.messages.get(messageId);
+            const name = sent && conferenceEventRead(sent.message)?.modelName;
+            session = {
+                ...session,
+                conference:
+                    name && name !== progress.modelName
+                        ? { ...progress, modelName: name }
+                        : progress,
+            };
+        }
         if (!entry.historyLoaded) session = { ...session, historyLoading: true };
         if (entry.loadingMore) session = { ...session, loadingMore: true };
         if (entry.loadMoreError !== undefined) {
@@ -3817,9 +3826,12 @@ export function connectHappyAgent(options: ConnectHappyAgentOptions): HappyAgent
     };
 
     const updateMessage = (agentId: string, message: Message, runId: string | null): void => {
-        if (message.role === "user") sendConfirm(message.id);
         const entry = sessions.get(agentId);
-        const current = entry?.messages.get(message.id)?.message;
+        const held = entry?.messages.get(message.id);
+        const current = held?.message;
+        const conferenceEvent =
+            message.role === "system" && conferenceEventRead(message) !== undefined;
+        if (message.role === "user" || conferenceEvent) sendConfirm(message.id);
         const wasUnresolvedFailure =
             current?.role === "service" &&
             current.failure !== undefined &&
@@ -3828,21 +3840,23 @@ export function connectHappyAgent(options: ConnectHappyAgentOptions): HappyAgent
         // is final for a message ID: a late send reply must not put it back in
         // the pending tail after run.started or run.boundary already took it.
         if (
-            current?.role === "user" &&
-            current.status === "accepted" &&
-            message.role === "user" &&
-            message.status === "pending"
+            (current?.role === "user" &&
+                current.status === "accepted" &&
+                message.role === "user" &&
+                message.status === "pending") ||
+            (conferenceEvent && held?.runId != null && runId === null)
         ) {
             return;
         }
+        // Another device can take the floor, including between two speakers.
+        if (
+            entry?.conference &&
+            message.id !== entry.conference.messageId &&
+            ((message.role === "user" && message.status === "pending") ||
+                (conferenceEvent && runId === null))
+        )
+            conferenceEnd(entry);
         if (message.role === "user") {
-            // A human on another device can take the floor before this run ends.
-            if (
-                entry?.conference &&
-                message.id !== entry.conference.messageId &&
-                message.status === "pending"
-            )
-                conferenceEnd(entry);
             rememberUserMessageId(message.id);
             adoptMessageMode(agentId, message.mode);
         } else if (
@@ -3972,9 +3986,9 @@ export function connectHappyAgent(options: ConnectHappyAgentOptions): HappyAgent
         if (current !== undefined) {
             /*
              * Hydration can replay a creation already represented by newer history. Only a
-             * locally pending user send needs the durable creation to replace it.
+             * locally pending send needs the durable creation to replace it.
              */
-            if (current.pendingSend && message.role === "user") {
+            if (current.pendingSend && (message.role === "user" || conferenceEventRead(message))) {
                 updateMessage(agentId, message, runId);
             } else if (message.role === "user") {
                 rememberUserMessageId(message.id);
@@ -4019,6 +4033,10 @@ export function connectHappyAgent(options: ConnectHappyAgentOptions): HappyAgent
                     runId,
                 });
                 continue;
+            }
+            if (current?.message.role === "system" && conferenceEventRead(current.message)) {
+                entry!.messages.set(messageId, { message: current.message, runId });
+                sendConfirm(messageId);
             }
             if (!knownUserMessageIds.has(messageId)) nonUserAccepted = true;
         }
@@ -5016,10 +5034,10 @@ export function connectHappyAgent(options: ConnectHappyAgentOptions): HappyAgent
 
     const sendMessageWithRetry = async (
         sessionId: string,
-        request: SendMessageRequest,
+        request: DesktopSendMessageRequest,
         confirmed: Promise<void>,
         conference?: ConferenceTurn,
-    ): Promise<SendMessageResponse | undefined> => {
+    ): Promise<DesktopSendMessageResponse | undefined> => {
         let retryMs = INITIAL_SEND_RETRY_MS;
         for (let attempt = 1; ; attempt += 1) {
             if (conference && sessions.get(sessionId)?.conference !== conference)
@@ -6177,7 +6195,9 @@ export function connectHappyAgent(options: ConnectHappyAgentOptions): HappyAgent
                     agentArchived(agent) ||
                     runsOrderedOf(entry).some((run) => run.status === "running") ||
                     [...entry.messages.values()].some(
-                        ({ message }) => message.role === "user" && message.status === "pending",
+                        ({ message, runId }) =>
+                            (message.role === "user" && message.status === "pending") ||
+                            (runId === null && conferenceEventRead(message) !== undefined),
                     )
                 )
                     throw new UserError(
@@ -6187,13 +6207,13 @@ export function connectHappyAgent(options: ConnectHappyAgentOptions): HappyAgent
                     config,
                     {
                         initialMode: currentMode,
-                        question: requestText,
-                        attachments: input.content?.filter(
-                            (block) => block.type === "image" || block.type === "file",
-                        ),
+                        index: 0,
                         roundId: mutationId,
-                        speakers: input.conference.map((speaker) => ({ ...speaker })),
-                        previous: [],
+                        speakers: input.conference.map(({ providerId, modelId, effort }) => ({
+                            providerId,
+                            modelId,
+                            effort,
+                        })),
                     },
                     mutationId,
                     currentMode.permissionMode,
@@ -6204,7 +6224,7 @@ export function connectHappyAgent(options: ConnectHappyAgentOptions): HappyAgent
             }
             const acceptance = sendAcceptanceCreate(mutationId);
             const mode = turn?.mode ?? currentMode;
-            const tag = turn ? { clientMetadata: { happyConference: turn.metadata } } : {};
+            const metadata = turn?.echo ?? {};
             // Normal sends steer. A speaker must never interrupt another run.
             const delivery = turn ? "queue" : "steer";
             let confirmSend!: () => void;
@@ -6212,26 +6232,33 @@ export function connectHappyAgent(options: ConnectHappyAgentOptions): HappyAgent
                 confirmSend = resolve;
             });
             sendConfirmations.set(mutationId, confirmSend);
-            rememberUserMessageId(mutationId);
+            if (!continuation) rememberUserMessageId(mutationId);
             if (entry !== undefined) {
                 prepared?.(mutationId);
                 entry.conferenceFailure = undefined;
                 if (turn) entry.conference = turn;
                 entry.messages.set(mutationId, {
-                    message: {
-                        id: mutationId,
-                        role: "user",
-                        createdAt: now(),
-                        // The files ride the echo too, so their cards show
-                        // before the server answers.
-                        content: [...content, ...files] as unknown as typeof content,
-                        metadata: {},
-                        ...tag,
-                        status: "pending",
-                        delivery,
-                        mode,
-                        runId: null,
-                    },
+                    message: continuation
+                        ? {
+                              id: mutationId,
+                              role: "system",
+                              createdAt: now(),
+                              content: [],
+                              metadata,
+                          }
+                        : {
+                              id: mutationId,
+                              role: "user",
+                              createdAt: now(),
+                              // The files ride the echo too, so their cards show
+                              // before the server answers.
+                              content: [...content, ...files] as unknown as typeof content,
+                              metadata,
+                              status: "pending",
+                              delivery,
+                              mode,
+                              runId: null,
+                          },
                     runId: null,
                     pendingSend: true,
                 });
@@ -6261,7 +6288,7 @@ export function connectHappyAgent(options: ConnectHappyAgentOptions): HappyAgent
                         {
                             id: mutationId,
                             text: requestText,
-                            ...tag,
+                            ...(turn ? { happyConference: turn.request } : {}),
                             ...(richContent.length === 0 && files.length === 0
                                 ? {}
                                 : {
@@ -6274,7 +6301,8 @@ export function connectHappyAgent(options: ConnectHappyAgentOptions): HappyAgent
                                   }),
                             delivery,
                             mode,
-                            ...(environmentDeviceId !== undefined &&
+                            ...(!continuation &&
+                            environmentDeviceId !== undefined &&
                             (environmentStored !== undefined || environmentAccepted())
                                 ? { deviceId: environmentDeviceId }
                                 : {}),
@@ -6301,14 +6329,14 @@ export function connectHappyAgent(options: ConnectHappyAgentOptions): HappyAgent
                             const entry = sessions.get(sessionId);
                             if (entry !== undefined) publishSession(entry);
                         } else if (
-                            message.runId === null ||
+                            message.runId == null ||
                             sessions.get(sessionId)?.runs.has(message.runId) !== true
                         )
                             updateMessage(
                                 sessionId,
                                 message.role === "user"
                                     ? { ...message, runId: null, status: "pending" }
-                                    : { ...message, runId: null },
+                                    : message,
                                 null,
                             );
                         else updateMessage(sessionId, message, message.runId);
@@ -7557,7 +7585,9 @@ export function connectHappyAgent(options: ConnectHappyAgentOptions): HappyAgent
                 intendedModes.get(entry.id),
             );
             const speaker = conferenceTurn(config, next, nextId(), mode.permissionMode);
-            connection.sendMessage(entry.id, conferencePrompt(speaker), undefined, speaker);
+            // The trigger supplies no human text or peer content. Only the daemon can
+            // turn the accepted transcript into the next speaker's context.
+            connection.sendMessage(entry.id, "", undefined, speaker);
         } catch (error) {
             conferenceEnd(entry, happyAgentUserError(error).message);
         }
