@@ -72,6 +72,14 @@ export interface HappyAgentProviderModelTokenUsage {
  */
 export interface HappyAgentProviderUsageEntry {
     readonly providerId: string;
+    /** Visible subscriptions. Antigravity reports separate limits for different model groups. */
+    readonly subscription?:
+        | { readonly service: "codex" | "claude" }
+        | {
+              readonly service: "antigravity";
+              readonly modelIds: readonly string[];
+              readonly weekly?: HappyAgentProviderUsageWindow;
+          };
     readonly usage?: HappyAgentProviderUsageReading;
     /** When the daemon last tried this provider, in milliseconds. */
     readonly checkedAt?: number;
@@ -166,6 +174,8 @@ export interface HappyAgentProviderUsageSource {
      * never as an answer here.
      */
     refresh(providerIds?: readonly string[]): void;
+    /** Read quota endpoints only. Never fall back to an inference request. */
+    refreshQuotas?(providerIds: readonly string[]): void;
     /**
      * Someone asked to re-check every account now, however recently each was
      * read. The daemon still skips an account blocked until a reset that has
@@ -204,6 +214,8 @@ export interface HappyAgentProviderUsageStore {
      * claims they are already on the way.
      */
     usageRefresh(providerIds?: readonly string[]): void;
+    /** While visible, request stale weekly balances across all watchers at most once per interval. */
+    weeklyQuotaRefresh?(): void;
     /**
      * Someone asked to re-check every account now. Resolves once the daemon has
      * taken the request and rejects with a displayable error when it could not
@@ -221,6 +233,7 @@ export interface HappyAgentProviderUsageStore {
 
 /** How long the source keeps following after its last subscriber leaves. */
 const SOURCE_LINGER_MS = 30_000;
+const WEEKLY_QUOTA_REFRESH_MS = 5 * 60_000;
 
 export interface HappyAgentProviderUsageStoreDeps {
     readonly source: HappyAgentProviderUsageSource;
@@ -264,6 +277,7 @@ export function happyAgentProviderUsageStoreCreate(
     const listeners = new Set<() => void>();
     let unsubscribeSource: (() => void) | undefined;
     let stopTimer: ReturnType<typeof setTimeout> | undefined;
+    const quotaRequests = new Map<string, number>();
     let disposed = false;
     /** Whether the reader may see the usage: unasked, being asked, or answered. */
     let access: "unknown" | "asking" | "allowed" | "forbidden" = deps.allowed
@@ -359,6 +373,41 @@ export function happyAgentProviderUsageStoreCreate(
         usageRefresh(providerIds) {
             if (disposed || access === "forbidden" || providerIds?.length === 0) return;
             deps.source.refresh(providerIds);
+        },
+        weeklyQuotaRefresh() {
+            if (disposed || access !== "allowed" || !deps.source.refreshQuotas) return;
+            const snapshot = store.getState();
+            if (snapshot.loading || snapshot.error) return;
+            const now = Date.now();
+            const due: string[] = [];
+            for (const entry of snapshot.providers) {
+                const { subscription, providerId } = entry;
+                if (
+                    !subscription ||
+                    entry.refreshing ||
+                    entry.signIn === "signed_out" ||
+                    (entry.retryAt ?? 0) > now
+                )
+                    continue;
+                const weekly =
+                    subscription.service === "antigravity"
+                        ? subscription.weekly
+                        : entry.usage?.weekly;
+                const measured = weekly?.capturedAt ?? entry.refreshedAt ?? 0;
+                const attempted = Math.max(
+                    quotaRequests.get(providerId) ?? 0,
+                    entry.checkedAt ?? 0,
+                );
+                if (
+                    now - attempted < WEEKLY_QUOTA_REFRESH_MS ||
+                    (now - measured < WEEKLY_QUOTA_REFRESH_MS &&
+                        (weekly?.resetsAt ?? Infinity) > now)
+                )
+                    continue;
+                quotaRequests.set(providerId, now);
+                due.push(providerId);
+            }
+            if (due.length) deps.source.refreshQuotas(due);
         },
         async usageRecheck() {
             if (disposed || access === "forbidden") return;

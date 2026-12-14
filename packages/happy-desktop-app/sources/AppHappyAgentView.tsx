@@ -429,6 +429,8 @@ import {
     HappyAgentDevicesPanel,
     SegmentedControl,
     Sidebar,
+    SidebarWeeklyQuota,
+    useComposerModelUsage,
     SidebarFooter,
     SidebarConnectionAction,
     SidebarAnnouncement,
@@ -4955,6 +4957,11 @@ export function AppHappyAgentView(props: AppHappyAgentViewProps) {
             // The integrated band holds the toggle and search in this lane, so
             // the product mark stands down.
             brand={false}
+            weeklyQuota={
+                active?.session?.providerUsage && (
+                    <HappyAgentWeeklyQuota store={active.session.providerUsage} />
+                )
+            }
             footer={sidebarFooter}
             headerAccessory={
                 // Reachability is the footer's line, not this heading's. What
@@ -8759,6 +8766,13 @@ function useComposerModelUsageWatch(
         () => (store ? happyAgentComposerModelUsageWatch(store, cloud) : undefined),
         [store, cloud],
     );
+}
+
+/** Keep quota subscriptions and clock updates local to the sidebar footer. */
+function HappyAgentWeeklyQuota({ store }: { store: HappyAgentProviderUsageStore }) {
+    const watch = useComposerModelUsageWatch(store, undefined);
+    const usage = useComposerModelUsage(watch);
+    return <SidebarWeeklyQuota rows={usage?.weeklyQuotas ?? []} />;
 }
 
 const MODEL_USES_NONE = {
@@ -12659,6 +12673,7 @@ function HappyAgentComposerDock(
             menus: HappyAgentMenusSnapshot | undefined;
             speakers: readonly HappyAgentConferenceSpeaker[] | undefined;
             readLastSpeakers: HappyAgentWorkspaceStore["conferenceLastRead"];
+            usageWatch: ComposerModelUsageWatch | undefined;
             progress?: HappyAgentConferenceProgress | undefined;
             disabled?: boolean;
             update: (speakers: readonly HappyAgentConferenceSpeaker[]) => void;
@@ -12700,6 +12715,7 @@ function HappyAgentComposerDock(
                             }}
                             speakers={conference.speakers ?? []}
                             readLastSpeakers={conference.readLastSpeakers}
+                            usageWatch={conference.usageWatch}
                             disabled={
                                 !!(
                                     props.disabled ||
@@ -12838,6 +12854,7 @@ function HappyAgentGroupComposer(props: {
                     conference={{
                         menus: draftMenus,
                         speakers: props.conference,
+                        usageWatch: props.modelUsageWatch,
                         readLastSpeakers: workspace.conferenceLastRead,
                         update: workspace.sessionConferenceUpdate,
                     }}
@@ -13975,6 +13992,7 @@ function HappyAgentConversationSurface(props: {
                     conference={{
                         menus: conversation.menus,
                         speakers: conversation.conference,
+                        usageWatch: props.modelUsageWatch,
                         readLastSpeakers: workspace.conferenceLastRead,
                         progress: conversation.conferenceProgress,
                         disabled: !configurable || conversation.modelLocked,
@@ -14775,6 +14793,7 @@ function HappyAgentCreateBotSurface(props: {
                     conference={{
                         menus,
                         speakers: botCreate.conference,
+                        usageWatch: modelUsageWatch,
                         readLastSpeakers: store.conferenceLastRead,
                         disabled: botCreate.submitting,
                         update: store.createConferenceUpdate,
@@ -14917,6 +14936,7 @@ function HappyAgentCreateTaskSurface(props: {
                     conference={{
                         menus,
                         speakers: taskCreate.conference,
+                        usageWatch: modelUsageWatch,
                         readLastSpeakers: store.conferenceLastRead,
                         disabled: taskCreate.submitting,
                         update: store.createConferenceUpdate,

@@ -553,6 +553,8 @@ export type SidebarProps = Omit<HTMLAttributes<HTMLElement>, "style"> & {
         items: readonly MenuItem[];
         onSelect: (id: string) => void;
     };
+    /** Account balances pinned above the footer, outside the scrolling tree. */
+    weeklyQuota?: ReactNode;
     footer?: ReactNode;
     /** Stable product context rendered between the 56px heading and scrollport. */
     headerAccessory?: ReactNode;
@@ -2920,6 +2922,7 @@ export function Sidebar(props: SidebarProps) {
         "composeTooltip",
         "createRow",
         "searchRow",
+        "weeklyQuota",
         "footer",
         "foldControlPlacement",
         "foldControlReveal",
@@ -5595,6 +5598,7 @@ export function Sidebar(props: SidebarProps) {
                     ) : null}
                 </section>
             ) : null}
+            {local.weeklyQuota}
             {local.footer ? (
                 <footer className="happy-sidebar__footer" data-happy-desktop-ui="sidebar-footer">
                     {local.footer}

@@ -4,6 +4,7 @@ import {
     type ComposerConferenceOption,
     type ComposerConferenceSpeaker,
 } from "../../src/ComposerConferenceControl";
+import type { ComposerModelUsage, ComposerModelUsageWatch } from "../../src/ComposerModelControl";
 import { ComponentPage, Specimen } from "../kit";
 
 export const componentNumber = "C-395";
@@ -36,8 +37,8 @@ const options: readonly ComposerConferenceOption[] = [
     },
     {
         providerId: "google",
-        providerType: "gemini",
-        modelId: "flash",
+        providerType: "antigravity",
+        modelId: "antigravity/gemini-flash",
         name: "Gemini Flash",
         defaultEffort: "default",
         efforts: [],
@@ -49,6 +50,43 @@ const lineup = options.map(({ providerId, modelId, defaultEffort }) => ({
     modelId,
     effort: defaultEffort,
 }));
+
+const usage: ComposerModelUsage = {
+    now: 1_800_000_000_000,
+    accounts: new Map(),
+    weeklyQuotas: [
+        {
+            providerId: "personal",
+            service: "codex",
+            label: "ChatGPT",
+            remainingPercent: 65,
+            text: "65%",
+            detail: "65% left · resets Mon 12:00 PM",
+        },
+        {
+            providerId: "work",
+            service: "claude",
+            label: "Claude",
+            remainingPercent: 0,
+            text: "0%",
+            detail: "0% left · resets Tue 8:00 AM",
+        },
+        {
+            providerId: "google",
+            service: "antigravity",
+            label: "Gemini",
+            modelIds: ["antigravity/gemini-flash"],
+            remainingPercent: 99.3,
+            text: "99.3%",
+            detail: "99.3% left · resets Sun 3:00 PM",
+        },
+    ],
+};
+const usageWatch: ComposerModelUsageWatch = {
+    get: () => usage,
+    subscribe: () => () => undefined,
+    refresh: () => undefined,
+};
 
 function Example({
     configured,
@@ -73,6 +111,7 @@ function Example({
             current={lineup[0]}
             options={unavailable ? options.slice(0, 2) : options}
             speakers={speakers}
+            usageWatch={usageWatch}
             readLastSpeakers={() => last.current}
             progress={
                 speaking
@@ -106,7 +145,7 @@ export function ComposerConferenceControlPage() {
             <Specimen
                 number="02"
                 label="Ready"
-                detail="Reorder the speakers, change effort or turn off the conference."
+                detail="Hover or focus a weekly balance for its reset time. Try changing a model to see the associated account’s quota."
                 stage="surface"
             >
                 <Example configured />

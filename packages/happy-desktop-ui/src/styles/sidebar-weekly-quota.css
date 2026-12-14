@@ -1,0 +1,119 @@
+/* Align names with the sidebar's flat rows and keep three accounts in view. */
+.happy-sidebar-quota {
+    --quota-inset: calc(var(--happy-panel-inset) + var(--happy-panel-row-padding));
+    --quota-row-height: 24px;
+    position: relative;
+    display: flex;
+    flex: none;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+    padding: 12px 0 8px;
+    border-top: 1px solid var(--divider);
+    color: var(--text);
+    font: 500 12px/16px var(--happy-font-ui);
+}
+
+.happy-sidebar-quota__heading {
+    padding-inline: var(--quota-inset);
+    color: var(--text-secondary);
+    font-weight: 650;
+}
+
+.happy-sidebar-quota__viewport {
+    max-height: calc(3 * var(--quota-row-height));
+    overflow: auto;
+    scrollbar-gutter: stable;
+}
+
+.happy-sidebar-quota__list {
+    display: flex;
+    flex-direction: column;
+    padding-inline: var(--happy-panel-inset) var(--happy-panel-scroll-trailing-inset);
+}
+
+/* Anchor the bubble to the section so the scrolling list cannot clip it. */
+.happy-sidebar-quota .happy-sidebar-quota__hint {
+    position: static;
+    flex: none;
+}
+
+.happy-sidebar-quota__hint > .happy-tooltip__bubble {
+    max-width: min(320px, calc(100% - 2 * var(--quota-inset)));
+    overflow-wrap: anywhere;
+}
+
+.happy-sidebar-quota__row {
+    display: flex;
+    flex: 1;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    height: var(--quota-row-height);
+    padding-inline: var(--happy-panel-row-padding);
+    border-radius: var(--happy-radius-sm);
+    cursor: help;
+}
+
+.happy-sidebar-quota__row:focus-visible {
+    outline: 2px solid var(--text-link);
+    outline-offset: -2px;
+}
+
+.happy-sidebar-quota__name {
+    flex: 0 0 56px;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.happy-sidebar-quota[data-multiple] .happy-sidebar-quota__name {
+    flex-basis: clamp(64px, 45%, 144px);
+}
+
+.happy-sidebar-quota__track {
+    display: flex;
+    flex: 1;
+    min-width: 0;
+    height: 6px;
+    overflow: hidden;
+    border-radius: var(--happy-radius-pill);
+    background: color-mix(in srgb, var(--text) 10%, transparent);
+}
+
+.happy-sidebar-quota__fill {
+    border-radius: inherit;
+}
+
+.happy-sidebar-quota__row[data-service="codex"] .happy-sidebar-quota__fill {
+    background: var(--happy-tile-green);
+}
+
+.happy-sidebar-quota__row[data-service="claude"] .happy-sidebar-quota__fill {
+    background: var(--happy-tile-orange);
+}
+
+.happy-sidebar-quota__row[data-service="antigravity"] .happy-sidebar-quota__fill {
+    background: var(--happy-tile-blue);
+}
+
+.happy-sidebar-quota__value {
+    flex: 0 0 40px;
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+    font-weight: 600;
+}
+
+.happy-sidebar-quota__row[data-unavailable] .happy-sidebar-quota__track {
+    background: transparent;
+    border: 1px dashed var(--radio-inactive);
+}
+
+.happy-sidebar-quota__row[data-stale] .happy-sidebar-quota__fill {
+    opacity: 0.55;
+}
+
+.happy-sidebar-quota__row:is([data-stale], [data-unavailable]) .happy-sidebar-quota__value {
+    color: var(--text-secondary);
+}

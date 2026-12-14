@@ -196,6 +196,7 @@ export {
 } from "./ComposerConferenceControl";
 export {
     ComposerModelControl,
+    useComposerModelUsage,
     type ComposerModelAccount,
     type ComposerModelAccountUsage,
     type ComposerModelPoolMember,
@@ -432,6 +433,11 @@ export {
 } from "./WorkCoordinationSummary";
 export { SidebarBugReport, type SidebarBugReportProps } from "./SidebarBugReport";
 export { SidebarFooter, type SidebarFooterProps } from "./SidebarFooter";
+export {
+    SidebarWeeklyQuota,
+    type SidebarWeeklyQuotaProps,
+    type SidebarWeeklyQuotaRow,
+} from "./SidebarWeeklyQuota";
 export { SidebarSetupAction, type SidebarSetupActionProps } from "./SidebarSetupAction";
 export {
     SidebarConnectionAction,

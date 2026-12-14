@@ -15,6 +15,7 @@ import { ScrollArea } from "./Scrollbar";
 import { Tooltip } from "./Tooltip";
 import { UsageRing, usageRingTone } from "./UsageRing";
 import { usageWindowTone } from "./usageTone";
+import type { WeeklyQuotaAccount } from "./WeeklyQuota";
 import { Octicon } from "./vectorIcons/VectorIcon";
 
 export type ComposerModelEffort = {
@@ -84,6 +85,7 @@ export type ComposerModelAccountUsage = {
 };
 /** Every account's usage, and the moment its ages are told from. */
 export type ComposerModelUsage = {
+    readonly weeklyQuotas?: readonly WeeklyQuotaAccount[];
     /** Keyed by account id; an account missing here has no reading. */
     accounts: ReadonlyMap<string, ComposerModelAccountUsage>;
     /** Happy Cloud pools, keyed by the account that is the pool; a service on one shows its dial. */

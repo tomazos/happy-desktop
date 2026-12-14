@@ -60,11 +60,47 @@
     min-width: 84px;
 }
 
+.happy-conference__quota {
+    display: flex;
+    flex: 0 0 80px;
+    flex-direction: column;
+    align-items: center;
+    /* Align with the 16px label and 6px gap of the neighboring Select fields. */
+    gap: 6px;
+    color: var(--text-secondary);
+    font-size: 12px;
+    font-weight: 600;
+    line-height: 16px;
+}
+
+.happy-conference__balance {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    height: 36px;
+    border-radius: var(--happy-radius-sm);
+    color: var(--text);
+    cursor: help;
+    font-variant-numeric: lining-nums tabular-nums;
+    white-space: nowrap;
+}
+
+.happy-conference__balance[data-stale] {
+    color: var(--text-secondary);
+    text-decoration: underline dotted;
+    text-underline-offset: 3px;
+}
+
+.happy-conference__balance:focus-visible {
+    outline: 2px solid var(--radio-active);
+    outline-offset: 1px;
+}
+
 .happy-conference__alert {
     color: var(--box-error-text);
 }
 
-@media (max-width: 500px) {
+@media (max-width: 608px) {
     .happy-conference__row {
         flex-wrap: wrap;
     }

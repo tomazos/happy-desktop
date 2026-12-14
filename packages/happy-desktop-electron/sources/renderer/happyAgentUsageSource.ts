@@ -1,4 +1,7 @@
+import { Type } from "@sinclair/typebox";
+import { Value } from "@sinclair/typebox/value";
 import {
+    happyAgentProtocol,
     happyAgentSyncRead,
     type HappyAgentClient,
     type HappyAgentProviderLogin,
@@ -10,12 +13,22 @@ import {
     type HappyAgentProviderUsageSource,
     type HappyAgentProviderUsageWindow,
     type HappyAgentSync,
-    type happyAgentProtocol,
 } from "happy-desktop-state";
 
 type DaemonUsageResponse = happyAgentProtocol.DaemonUsageResponse;
 type ProviderUsageEntry = happyAgentProtocol.ProviderUsageEntry;
 type ProviderUsageUpdatedPayload = happyAgentProtocol.ProviderUsageUpdatedPayload;
+
+// The published client predates model-group readings. Keep this extension at
+// the transport boundary, and validate it for both snapshots and events.
+const geminiUsageSchema = Type.Object({
+    vendor: Type.Literal("antigravity"),
+    providerId: Type.String(),
+    modelIds: Type.Array(Type.String()),
+    windows: Type.Object({
+        weekly: Type.Union([happyAgentProtocol.providerAccountUsageWindowSchema, Type.Null()]),
+    }),
+});
 
 /** A daemon older than protocol 29 announces no usage changes, so it is read this often. */
 const LEGACY_POLL_MS = 60_000;
@@ -95,6 +108,16 @@ export function happyAgentUsageSourceCreate(
                     olderThanMs: REFRESH_OLDER_THAN_MS,
                 })
                 .catch(() => undefined);
+        },
+        refreshQuotas(providerIds) {
+            if (legacy || !providerIds.length) return;
+            // A daemon that rejects quotaOnly must never be retried without it.
+            const request = {
+                providerIds: [...providerIds],
+                olderThanMs: REFRESH_OLDER_THAN_MS,
+                quotaOnly: true,
+            };
+            void client.refreshProviderUsage(request).catch(() => undefined);
         },
         async recheck() {
             if (legacy) return;
@@ -279,6 +302,7 @@ function usageProject(
 
     return [...providerIds].map((providerId) => {
         const provider = entries.get(providerId);
+        const subscription = subscriptionProject(provider);
         const models = modelsProject(
             usage,
             providerId,
@@ -291,6 +315,7 @@ function usageProject(
               : undefined;
         return {
             providerId,
+            ...(subscription === undefined ? {} : { subscription }),
             ...(provider?.checkedAt == null ? {} : { checkedAt: provider.checkedAt }),
             ...(provider?.error == null ? {} : { error: provider.error }),
             ...(provider?.refreshedAt == null ? {} : { refreshedAt: provider.refreshedAt }),
@@ -304,6 +329,23 @@ function usageProject(
             ...accountActivityRead(provider),
         };
     });
+}
+
+function subscriptionProject(
+    provider: (ProviderUsageEntry & { hidden?: boolean; geminiUsage?: unknown }) | undefined,
+): HappyAgentProviderUsageEntry["subscription"] {
+    if (!provider?.enabled || provider.hidden || provider.pool) return undefined;
+    if (provider.type === "codex" || provider.type === "claude") return { service: provider.type };
+    if (provider.type !== "antigravity") return undefined;
+    const group = provider.geminiUsage;
+    if (!Value.Check(geminiUsageSchema, group) || group.providerId !== provider.providerId)
+        return { service: "antigravity", modelIds: [] };
+    const weekly = windowProject(group.windows.weekly);
+    return {
+        service: "antigravity",
+        modelIds: group.modelIds,
+        ...(weekly === undefined ? {} : { weekly }),
+    };
 }
 
 /**

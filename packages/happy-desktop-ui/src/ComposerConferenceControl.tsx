@@ -1,9 +1,11 @@
 import { useId, useState } from "react";
 import { Button } from "./Button";
+import { type ComposerModelUsageWatch, useComposerModelUsage } from "./ComposerModelControl";
 import { Modal } from "./Modal";
 import { ModalOverlay, ModalOverlayPresence } from "./ModalOverlay";
 import { Select } from "./Select";
 import { Tooltip } from "./Tooltip";
+import { type WeeklyQuota, weeklyQuotaForModel } from "./WeeklyQuota";
 
 export type ComposerConferenceOption = {
     providerId: string;
@@ -39,6 +41,8 @@ export type ComposerConferenceControlProps = {
     speakers: readonly ComposerConferenceSpeaker[];
     /** Read only on opening an unconfigured composer, never while editing. */
     readLastSpeakers?: () => readonly ComposerConferenceSpeaker[] | undefined;
+    /** Shared account readings, followed only while the setup dialog is mounted. */
+    usageWatch?: ComposerModelUsageWatch | undefined;
     progress?: ComposerConferenceProgress;
     disabled?: boolean;
     /** An empty list returns the composer to single-model mode. */
@@ -164,6 +168,31 @@ export function ComposerConferenceControl(props: ComposerConferenceControlProps)
     );
 }
 
+function ConferenceQuota({ quota, index }: { quota: WeeklyQuota | undefined; index: number }) {
+    const left = quota?.remainingPercent;
+    const detail = quota?.detail ?? "Weekly quota unavailable";
+    const name = `Speaker ${index + 1}`;
+    return (
+        <div className="happy-conference__quota">
+            {index === 0 && <span>Weekly quota</span>}
+            <Tooltip align="end" label={detail}>
+                <span
+                    className="happy-conference__balance"
+                    data-happy-desktop-ui="conference-weekly-quota"
+                    data-stale={quota?.stale ? "" : undefined}
+                    role={left === undefined ? "img" : "meter"}
+                    aria-label={left === undefined ? `${name} · ${detail}` : `${name} weekly quota`}
+                    aria-valuenow={left}
+                    aria-valuetext={left === undefined ? undefined : detail}
+                    tabIndex={0}
+                >
+                    {quota && left !== undefined ? quota.text + " left" : "—"}
+                </span>
+            </Tooltip>
+        </div>
+    );
+}
+
 function ConferenceDialog(
     props: ComposerConferenceControlProps & {
         rows: SpeakerRow[];
@@ -173,6 +202,7 @@ function ConferenceDialog(
 ) {
     const { options, speakers, rows, setRows, progress, disabled, close, onStop } = props;
     const formId = useId();
+    const usage = useComposerModelUsage(props.usageWatch);
     // Another client can start a round. Never attribute its responses to an unsaved draft.
     const visibleRows = progress ? speakers.map((speaker, id) => ({ id, speaker })) : rows;
     const draft = rows.map((row) => row.speaker);
@@ -253,6 +283,10 @@ function ConferenceDialog(
                             const option = optionFor(options, speaker);
                             const name = "Speaker " + (index + 1);
                             const modelAvailable = option && !option.disabled;
+                            const quota = weeklyQuotaForModel(
+                                usage,
+                                modelAvailable ? option : undefined,
+                            );
                             const effortAvailable = option && supports(option, speaker.effort);
                             const efforts =
                                 option?.efforts.map((e) => ({ value: e.level, label: e.label })) ??
@@ -313,6 +347,9 @@ function ConferenceDialog(
                                         options={efforts}
                                         onValueChange={(effort) => replace({ ...speaker, effort })}
                                     />
+                                    {props.usageWatch && (
+                                        <ConferenceQuota index={index} quota={quota} />
+                                    )}
                                     {!progress && (
                                         <div className="happy-conference__actions">
                                             <Tooltip label="Move up">

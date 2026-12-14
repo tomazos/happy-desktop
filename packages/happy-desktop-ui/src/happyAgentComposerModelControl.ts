@@ -31,6 +31,7 @@ import type {
     ComposerModelUsageWindow,
 } from "./ComposerModelControl";
 import { localDayTime } from "./localTime";
+import { weeklyQuotasProject } from "./WeeklyQuota";
 import { happyAgentCloudPoolDetail } from "./pages/settings/HappyAgentCloudAccounts";
 
 /** The picker names a model family, not the CLI that serves it. */
@@ -454,6 +455,7 @@ export function happyAgentComposerModelUsageWatch(
             cloud: pools,
             usage: {
                 accounts: happyAgentComposerModelUsageProject(snapshot, now),
+                weeklyQuotas: weeklyQuotasProject(snapshot, now),
                 ...(pools === undefined
                     ? {}
                     : { pools: happyAgentComposerModelPoolsProject(pools) }),
@@ -494,15 +496,17 @@ export function happyAgentComposerModelUsageWatch(
                     told = snapshot;
                     toldPools = pools;
                     notify(get());
+                    store.weeklyQuotaRefresh?.();
                 };
                 const unsubscribe = store.subscribe(changed);
                 // Holding the pools' store is what has it read them.
                 const unsubscribePools = cloud?.subscribe(changed);
                 // A reset passing is a change of its own, so the clock projects the reading again.
-                const timer = setInterval(
-                    () => notify(project(store.get(), cloud?.get())),
-                    USAGE_AGE_TICK_MS,
-                );
+                const timer = setInterval(() => {
+                    notify(project(store.get(), cloud?.get()));
+                    store.weeklyQuotaRefresh?.();
+                }, USAGE_AGE_TICK_MS);
+                store.weeklyQuotaRefresh?.();
                 release = () => {
                     clearInterval(timer);
                     unsubscribe();
