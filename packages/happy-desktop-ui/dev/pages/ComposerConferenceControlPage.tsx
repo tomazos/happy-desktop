@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import {
     ComposerConferenceControl,
     type ComposerConferenceOption,
@@ -52,10 +52,12 @@ const lineup = options.map(({ providerId, modelId, defaultEffort }) => ({
 
 function Example({
     configured,
+    remembered,
     running,
     unavailable,
 }: {
     configured?: boolean;
+    remembered?: boolean;
     running?: boolean;
     unavailable?: boolean;
 }) {
@@ -63,17 +65,24 @@ function Example({
         configured ? lineup : [],
     );
     const [speaking, setSpeaking] = useState(running);
+    const last = useRef<readonly ComposerConferenceSpeaker[] | undefined>(
+        configured || remembered ? lineup : undefined,
+    );
     return (
         <ComposerConferenceControl
             current={lineup[0]}
             options={unavailable ? options.slice(0, 2) : options}
             speakers={speakers}
+            readLastSpeakers={() => last.current}
             progress={
                 speaking
                     ? { index: 1, count: speakers.length, modelName: options[1].name }
                     : undefined
             }
-            onChange={setSpeakers}
+            onChange={(next) => {
+                if (next.length) last.current = next;
+                setSpeakers(next);
+            }}
             onStop={() => setSpeaking(false)}
         />
     );
@@ -117,6 +126,14 @@ export function ComposerConferenceControlPage() {
                 stage="surface"
             >
                 <Example configured unavailable />
+            </Specimen>
+            <Specimen
+                number="05"
+                label="Previous conference"
+                detail="Setup starts with the last three speakers. The composer stays in single-model mode until you confirm."
+                stage="surface"
+            >
+                <Example remembered />
             </Specimen>
         </ComponentPage>
     );

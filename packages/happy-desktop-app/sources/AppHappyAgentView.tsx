@@ -12658,6 +12658,7 @@ function HappyAgentComposerDock(
         conference?: {
             menus: HappyAgentMenusSnapshot | undefined;
             speakers: readonly HappyAgentConferenceSpeaker[] | undefined;
+            readLastSpeakers: HappyAgentWorkspaceStore["conferenceLastRead"];
             progress?: HappyAgentConferenceProgress | undefined;
             disabled?: boolean;
             update: (speakers: readonly HappyAgentConferenceSpeaker[]) => void;
@@ -12698,6 +12699,7 @@ function HappyAgentComposerDock(
                                 ...(menus.currentEffort ? { effort: menus.currentEffort } : {}),
                             }}
                             speakers={conference.speakers ?? []}
+                            readLastSpeakers={conference.readLastSpeakers}
                             disabled={
                                 !!(
                                     props.disabled ||
@@ -12836,6 +12838,7 @@ function HappyAgentGroupComposer(props: {
                     conference={{
                         menus: draftMenus,
                         speakers: props.conference,
+                        readLastSpeakers: workspace.conferenceLastRead,
                         update: workspace.sessionConferenceUpdate,
                     }}
                     disabled={modelsNotConfigured}
@@ -13972,6 +13975,7 @@ function HappyAgentConversationSurface(props: {
                     conference={{
                         menus: conversation.menus,
                         speakers: conversation.conference,
+                        readLastSpeakers: workspace.conferenceLastRead,
                         progress: conversation.conferenceProgress,
                         disabled: !configurable || conversation.modelLocked,
                         update: workspace.sessionConferenceUpdate,
@@ -14771,6 +14775,7 @@ function HappyAgentCreateBotSurface(props: {
                     conference={{
                         menus,
                         speakers: botCreate.conference,
+                        readLastSpeakers: store.conferenceLastRead,
                         disabled: botCreate.submitting,
                         update: store.createConferenceUpdate,
                     }}
@@ -14912,6 +14917,7 @@ function HappyAgentCreateTaskSurface(props: {
                     conference={{
                         menus,
                         speakers: taskCreate.conference,
+                        readLastSpeakers: store.conferenceLastRead,
                         disabled: taskCreate.submitting,
                         update: store.createConferenceUpdate,
                     }}

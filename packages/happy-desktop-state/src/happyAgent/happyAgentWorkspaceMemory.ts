@@ -177,6 +177,8 @@ export interface HappyAgentWorkspaceMemoryDocument {
         readonly sessionId: string;
         readonly speakers: readonly HappyAgentConferenceSpeaker[];
     }[];
+    /** A starting point for the setup dialog, even after turning a conference off. */
+    readonly lastConference?: readonly HappyAgentConferenceSpeaker[];
 }
 
 /**
@@ -244,6 +246,8 @@ export interface HappyAgentWorkspaceMemoryStore {
         sessionId: HappyAgentSessionId,
         speakers: readonly HappyAgentConferenceSpeaker[],
     ): void;
+    conferenceLastRead(): readonly HappyAgentConferenceSpeaker[] | undefined;
+    conferenceRemember(speakers: readonly HappyAgentConferenceSpeaker[]): void;
 }
 
 const FILE_KINDS: readonly HappyAgentFileTabKind[] = ["file", "diff", "document", "media"];
@@ -267,6 +271,10 @@ function speakerValid(value: unknown): value is HappyAgentConferenceSpeaker {
         speaker.modelId.length > 0 &&
         happyAgentThinkingLevelValid(speaker.effort)
     );
+}
+
+function conferenceValid(value: unknown): value is readonly HappyAgentConferenceSpeaker[] {
+    return Array.isArray(value) && value.length >= 2 && value.every(speakerValid);
 }
 
 /** The distinct non-empty strings of a stored list, newest `limit` kept. */
@@ -526,6 +534,7 @@ export function happyAgentWorkspaceMemoryStoreCreate(
     /** By window, least recently changed first, as `taskLayouts` is kept. */
     const taskLayouts = new Map<string, HappyAgentTaskLayout>();
     const conferences = new Map<string, readonly HappyAgentConferenceSpeaker[]>();
+    let lastConference: readonly HappyAgentConferenceSpeaker[] | undefined;
     const stored = (() => {
         try {
             return persistence?.read();
@@ -538,11 +547,13 @@ export function happyAgentWorkspaceMemoryStoreCreate(
         if (Array.isArray(document.conferences)) {
             for (const entry of document.conferences.slice(-CONFERENCES_LIMIT)) {
                 if (typeof entry?.sessionId !== "string" || !entry.sessionId) continue;
-                const speakers: unknown = entry.speakers;
-                if (Array.isArray(speakers) && speakers.length >= 2 && speakers.every(speakerValid))
-                    conferences.set(entry.sessionId, speakers);
+                if (!conferenceValid(entry.speakers)) continue;
+                conferences.set(entry.sessionId, entry.speakers);
+                // Earlier versions stored session choices in order, most recent last.
+                lastConference = entry.speakers;
             }
         }
+        if (conferenceValid(document.lastConference)) lastConference = document.lastConference;
         const storedGroups = document.groups;
         if (storedGroups && typeof storedGroups === "object")
             for (const [groupId, value] of Object.entries(storedGroups)) {
@@ -583,6 +594,7 @@ export function happyAgentWorkspaceMemoryStoreCreate(
         try {
             persistence.write({
                 groups: Object.fromEntries(groups),
+                ...(lastConference ? { lastConference } : {}),
                 ...(conferences.size === 0
                     ? {}
                     : {
@@ -690,10 +702,18 @@ export function happyAgentWorkspaceMemoryStoreCreate(
             flush();
         },
         conferenceRead: (sessionId) => conferences.get(sessionId),
+        conferenceLastRead: () => lastConference,
+        conferenceRemember(speakers) {
+            if (speakers.length < 2 || lastConference === speakers) return;
+            lastConference = speakers;
+            flush();
+        },
         conferenceWrite(sessionId, speakers) {
             const removed = conferences.delete(sessionId);
-            if (speakers.length >= 2) conferences.set(sessionId, speakers);
-            else if (!removed) return;
+            if (speakers.length >= 2) {
+                conferences.set(sessionId, speakers);
+                lastConference = speakers;
+            } else if (!removed) return;
             for (const id of [...conferences.keys()].slice(0, -CONFERENCES_LIMIT))
                 conferences.delete(id);
             flush();

@@ -31,11 +31,14 @@ export type ComposerConferenceProgress = {
 };
 
 type Model = Pick<ComposerConferenceSpeaker, "providerId" | "modelId">;
+type SpeakerRow = { id: number; speaker: ComposerConferenceSpeaker };
 
 export type ComposerConferenceControlProps = {
     options: readonly ComposerConferenceOption[];
     current: Model & { effort?: string };
     speakers: readonly ComposerConferenceSpeaker[];
+    /** Read only on opening an unconfigured composer, never while editing. */
+    readLastSpeakers?: () => readonly ComposerConferenceSpeaker[] | undefined;
     progress?: ComposerConferenceProgress;
     disabled?: boolean;
     /** An empty list returns the composer to single-model mode. */
@@ -90,8 +93,15 @@ function nextOption(
     );
 }
 
-function initialSpeakers({ options, current, speakers }: ComposerConferenceControlProps) {
+function initialSpeakers({
+    options,
+    current,
+    speakers,
+    readLastSpeakers,
+}: ComposerConferenceControlProps) {
     if (speakers.length) return speakers;
+    const last = readLastSpeakers?.();
+    if (last && last.length >= 2) return last;
     const selected = optionFor(options, current);
     const first = selected && !selected.disabled ? selected : options.find((o) => !o.disabled);
     if (!first) return [];
@@ -102,6 +112,7 @@ function initialSpeakers({ options, current, speakers }: ComposerConferenceContr
 /** C-395 Conference — the applied list lives in the chat. Only the open dialog owns a draft. */
 export function ComposerConferenceControl(props: ComposerConferenceControlProps) {
     const [open, setOpen] = useState(false);
+    const [rows, setRows] = useState<SpeakerRow[]>([]);
     const { speakers, options, progress } = props;
     const active = !!progress || speakers.length > 0;
     const invalid = speakers.some((s) => !available(options, s));
@@ -129,7 +140,11 @@ export function ComposerConferenceControl(props: ComposerConferenceControlProps)
                     disabled={!progress && props.disabled}
                     icon={invalid && !progress ? "alert" : "users"}
                     iconOnly={!active}
-                    onClick={() => setOpen(true)}
+                    onClick={() => {
+                        // The dialog can reopen before its exit animation has unmounted it.
+                        setRows(initialSpeakers(props).map((speaker, id) => ({ id, speaker })));
+                        setOpen(true);
+                    }}
                     size="small"
                     variant={active ? "secondary" : "ghost"}
                     working={!!progress}
@@ -138,18 +153,26 @@ export function ComposerConferenceControl(props: ComposerConferenceControlProps)
                 </Button>
             </Tooltip>
             <ModalOverlayPresence open={open}>
-                <ConferenceDialog {...props} close={() => setOpen(false)} />
+                <ConferenceDialog
+                    {...props}
+                    rows={rows}
+                    setRows={setRows}
+                    close={() => setOpen(false)}
+                />
             </ModalOverlayPresence>
         </>
     );
 }
 
-function ConferenceDialog(props: ComposerConferenceControlProps & { close: () => void }) {
-    const { options, speakers, progress, disabled, close, onStop } = props;
+function ConferenceDialog(
+    props: ComposerConferenceControlProps & {
+        rows: SpeakerRow[];
+        setRows: (rows: SpeakerRow[]) => void;
+        close: () => void;
+    },
+) {
+    const { options, speakers, rows, setRows, progress, disabled, close, onStop } = props;
     const formId = useId();
-    const [rows, setRows] = useState(() =>
-        initialSpeakers(props).map((speaker, id) => ({ id, speaker })),
-    );
     // Another client can start a round. Never attribute its responses to an unsaved draft.
     const visibleRows = progress ? speakers.map((speaker, id) => ({ id, speaker })) : rows;
     const draft = rows.map((row) => row.speaker);

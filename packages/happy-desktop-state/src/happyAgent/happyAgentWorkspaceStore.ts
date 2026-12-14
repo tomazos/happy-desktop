@@ -2211,6 +2211,8 @@ export interface HappyAgentWorkspaceStore {
      *
      * They are local and synchronous, so choosing is instant and cannot fail.
      */
+    /** Read when opening setup. A remembered lineup never enables a conference by itself. */
+    conferenceLastRead(): readonly HappyAgentConferenceSpeaker[] | undefined;
     sessionConferenceUpdate(speakers: readonly HappyAgentConferenceSpeaker[]): void;
     createConferenceUpdate(speakers: readonly HappyAgentConferenceSpeaker[]): void;
     sessionModelUpdate(input: HappyAgentModelSelection): void;
@@ -6368,6 +6370,8 @@ export function happyAgentWorkspaceStoreCreate(
                                         files,
                                         conference,
                                     );
+                                    // A new round in an older chat makes that lineup the latest.
+                                    if (conference) client.memory.conferenceRemember(conference);
                                     // Keep the persisted draft until every attachment
                                     // has arrived and this conversation accepts the send.
                                     // A draft edited during the upload owns its own text.
@@ -10222,9 +10226,12 @@ export function happyAgentWorkspaceStoreCreate(
             if (target) attachmentRemoveFrom(target, attachmentId);
         },
 
+        conferenceLastRead: client.memory.conferenceLastRead,
         sessionConferenceUpdate(speakers) {
-            if (groupComposer) groupConference = speakers.length >= 2 ? speakers : undefined;
-            else if (openId && !chatStore?.get().conference)
+            if (groupComposer) {
+                groupConference = speakers.length >= 2 ? speakers : undefined;
+                client.memory.conferenceRemember(speakers);
+            } else if (openId && !chatStore?.get().conference)
                 client.memory.conferenceWrite(openId, speakers);
             recompute();
         },
@@ -10232,6 +10239,7 @@ export function happyAgentWorkspaceStoreCreate(
             if (!botCreateDraft || botCreateDraft.submitting) return;
             const { conference: _previous, ...draft } = botCreateDraft;
             botCreateDraft = speakers.length >= 2 ? { ...draft, conference: speakers } : draft;
+            client.memory.conferenceRemember(speakers);
             recompute();
         },
         sessionModelUpdate(input) {
