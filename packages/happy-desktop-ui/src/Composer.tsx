@@ -1366,7 +1366,9 @@ export function Composer(props: ComposerProps) {
         // away would answer a question that was not asked here.
         if (event.button !== 0) return;
         const target = event.target;
-        if (!(target instanceof Element)) return;
+        // React bubbles presses from portaled dialogs through the composer.
+        // Only presses inside the actual card may move focus to the draft.
+        if (!(target instanceof Element) || !event.currentTarget.contains(target)) return;
         const claimed = target.closest(`${SURFACE_CLAIMED_TARGETS}, ${FOOTER_TARGETS}`);
         if (claimed && event.currentTarget.contains(claimed)) return;
         const textarea = textareaEl.current;
